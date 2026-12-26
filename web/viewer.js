@@ -79,6 +79,9 @@ void main(){
       this.car = null;              // {pose:[x,y,z,yaw], box, meshes:[], splat:bool}
       this.clip = null;
       this.inside = null;           // [x0,y0,z0,x1,y1,z1]：有設定時人只能在這個範圍裡走
+      this.edge = { t: 50, b: 50 }; // 上下按鈕佔的高度，標示會避開
+      this.pad = { t: 0, r: 0, b: 0 };   // 被按鈕和面板蓋住的邊，主體會移到剩下的空位置中
+      this.pd = { ...this.pad };    // 目前用的值，慢慢移到 pad
       this.stick = [0, 0];          // 搖桿：[前後, 左右]，-1 到 1。跟車時開車，不跟車時走路
       this.keys = new Set();        // 按住的鍵
       this.follow = null;           // 跟在車後面：{az 偏移, el, dist}
@@ -432,7 +435,24 @@ void main(){
       this.dirty = true;
     }
 
-    focal(w, h) { return Math.min(w, h * 1.5) * (this.inside ? .72 : 1.15); }   // 室內用比較廣的鏡頭
+    focal(w, h) { return Math.min(w, h * (this.tight && !this.inside ? 1.25 : 1.5)) * (this.inside ? .72 : 1.15); }   // 室內用比較廣的鏡頭
+
+    /** 扣掉被蓋住的邊以後，畫面中心在哪裡、焦距多少。r：一個 CSS 像素等於幾個畫布像素 */
+    lens(w, h, r) {
+      const p = this.pd, fw = Math.max(w * .3, w - p.r * r), fh = Math.max(h * .3, h - (p.t + p.b) * r);
+      return { f: this.focal(fw, fh), cx: fw / 2, cy: p.t * r + fh / 2 };
+    }
+
+    /** 主體移到空位中間；站在室內時畫面鋪滿，不用移 */
+    settle(dt) {
+      const a = this.pd, k = this.inside || !this.frames ? 1 : 1 - Math.exp(-dt * 12);
+      for (const n of ['t', 'r', 'b']) {
+        const to = this.inside ? 0 : this.pad[n], d = to - a[n];
+        if (!d) continue;
+        a[n] = Math.abs(d) < .5 ? to : a[n] + d * k;
+        this.dirty = true;
+      }
+    }
 
     /** 室內：站在原地轉頭 */
     look(da, de) {
@@ -453,8 +473,8 @@ void main(){
     }
 
     ground(px, py, height) {       // 畫面上的點 → 地面座標
-      const w = this.cv.clientWidth, h = this.cv.clientHeight, f = this.focal(w, h), { e, x, y, z } = this.cam();
-      const a = (px - w / 2) / f, b = (py - h / 2) / f, d = [0, 1, 2].map(i => z[i] + a * x[i] + b * y[i]), k = (height - e[2]) / d[2];
+      const { f, cx, cy } = this.lens(this.cv.clientWidth, this.cv.clientHeight, 1), { e, x, y, z } = this.cam();
+      const a = (px - cx) / f, b = (py - cy) / f, d = [0, 1, 2].map(i => z[i] + a * x[i] + b * y[i]), k = (height - e[2]) / d[2];
       return k > 0 && k < 200 ? [e[0] + k * d[0], e[1] + k * d[1]] : null;
     }
 
@@ -468,7 +488,7 @@ void main(){
     zoomCar(k) { this.follow.dist = clamp(this.follow.dist * k, 1.2, 9); }
 
     pan(dx, dy) {
-      const { x, y } = this.cam(), k = (this.inside ? 3 : this.pos.dist) / this.focal(this.cv.clientWidth, this.cv.clientHeight);
+      const { x, y } = this.cam(), k = (this.inside ? 3 : this.pos.dist) / this.lens(this.cv.clientWidth, this.cv.clientHeight, 1).f;
       this.pos.tg = this.pos.tg.map((v, i) => v - (x[i] * dx + y[i] * dy) * k);
       this.keep();
     }
@@ -587,6 +607,7 @@ void main(){
         } else p.az += .12 * dt;
         this.dirty = true;
       }
+      this.settle(dt);
       // 慢的電腦：動的時候降解析度，停下來再補清楚
       if (this.dirty && this.moving) {
         this.avg = (this.avg || 16) * .9 + Math.min(gap, 200) * .1;
@@ -629,9 +650,10 @@ void main(){
     }
 
     draw(w, h) {
-      const gl = this.gl, { e, x, y, z } = this.cam(), f = this.focal(w, h), clip = this.clip === null ? 1e6 : this.clip;
+      const gl = this.gl, { e, x, y, z } = this.cam(), { f, cx, cy } = this.lens(w, h, w / this.cv.clientWidth), clip = this.clip === null ? 1e6 : this.clip;
       const V = new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, e), -dot(y, e), -dot(z, e), 1]);
-      gl.viewport(0, 0, w, h);
+      const W = 2 * Math.max(cx, w - cx), H = 2 * Math.max(cy, h - cy);      // 比畫布大的視窗，中心對準空位中間
+      gl.viewport(Math.round(cx - W / 2), Math.round(h - cy - H / 2), Math.round(W), Math.round(H));
       gl.depthMask(true);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -643,7 +665,7 @@ void main(){
         gl.useProgram(P.p);
         gl.uniformMatrix4fv(P.u.V, false, V);
         gl.uniform2f(P.u.F, f, f);
-        gl.uniform2f(P.u.S, w, h);
+        gl.uniform2f(P.u.S, W, H);
         gl.uniform1f(P.u.clipZ, clip);
         if (P.u.clipR) gl.uniform4fv(P.u.clipR, this.clip !== null && this.clipXY || [-1e6, -1e6, 1e6, 1e6]);
         return P.u;
@@ -710,9 +732,9 @@ void main(){
     }
 
     overlay(w, h, r) {
-      const c = this.ctx, { e, x, y, z } = this.cam(), f = this.focal(w, h);
+      const c = this.ctx, { e, x, y, z } = this.cam(), { f, cx: mx, cy: my } = this.lens(w, h, r);
       c.clearRect(0, 0, w, h);
-      const P = a => { const d = [a[0] - e[0], a[1] - e[1], a[2] - e[2]], k = dot(d, z); return k > .1 ? [w / 2 + f * dot(d, x) / k, h / 2 + f * dot(d, y) / k] : null; };
+      const P = a => { const d = [a[0] - e[0], a[1] - e[1], a[2] - e[2]], k = dot(d, z); return k > .1 ? [mx + f * dot(d, x) / k, my + f * dot(d, y) / k] : null; };
       const line = (a, b, col, wd) => { const m = P(a), n = P(b); if (!m || !n) return null; c.strokeStyle = col; c.lineWidth = wd * r; c.beginPath(); c.moveTo(...m); c.lineTo(...n); c.stroke(); return [m, n]; };
       const tag = (t, cx, cy, size) => {
         c.font = `600 ${size * r}px ${FONT}`;
@@ -747,7 +769,8 @@ void main(){
     }
 
     drawLabels(P, w, h, r) {
-      const c = this.ctx, small = w / r < 640, H = (small ? 26 : 44) * r, top = 64 * r + H / 2, bot = h - (small ? 66 : 74) * r - H / 2;
+      w -= this.pd.r * r;
+      const c = this.ctx, E = this.edge, small = w / r < 640 || h / r - E.t - E.b < 340, H = (small ? 26 : 44) * r, top = (E.t + 14) * r + H / 2, bot = h - (E.b + (small ? 12 : 24)) * r - H / 2;
       const nf = `600 ${(small ? 12.5 : 14.5) * r}px ${FONT}`, df = `${12 * r}px ${FONT}`;
       const L = this.labels.map(t => ({ t, p: P(t.at) })).filter(q => q.p && q.p[0] > 0 && q.p[0] < w && q.p[1] > 0 && q.p[1] < h).sort((a, b) => a.p[0] - b.p[0]);
       c.textBaseline = 'middle';

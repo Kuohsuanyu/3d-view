@@ -108,6 +108,7 @@
     const up = h('div', { class: 'tools up' }), down = h('div', { class: 'tools down' }), stage = h('div', { class: 'stage' }, up, down, msg);
     const side = h('aside', { class: 'side' });
     app.replaceChildren(h('div', { class: 'asset' }, stage, side));
+    document.body.classList.add('in-asset');       // 小螢幕把最上面的標題列讓給畫面
     window.scrollTo(0, 0);
 
     let v;
@@ -141,10 +142,26 @@
       paint = paintPanel(v, V.recolor);
       paint.hidden = true;
       stage.append(paint);
-      paintBtn = toggle('換色', false, s => { paint.hidden = !s; });
+      paintBtn = toggle('換色', false, s => { paint.hidden = !s; stage.classList.toggle('painting', s); });
       up.append(paintBtn);
     }
-    if (stage.requestFullscreen) up.append(h('button', { class: 'btn r', type: 'button', onclick: () => document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen() }, '全螢幕'));
+    if (stage.requestFullscreen) up.append(h('button', { class: 'btn r full', type: 'button', 'aria-label': '全螢幕', onclick: () => document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen() }, h('span', {}, '全螢幕')));
+
+    /** 量按鈕和面板佔多少，主體移到剩下的空位；轉方向、換尺寸、開關面板時都會重算 */
+    const narrow = matchMedia('(max-width:900px),(max-height:500px)');
+    const fit = () => {
+      const open = paint && !paint.hidden, below = open && paint.offsetWidth > stage.clientWidth * .6;
+      const t = up.offsetHeight + 12, b = (below ? paint.offsetHeight : down.offsetHeight) + 12;
+      stage.style.setProperty('--up', t + 'px');
+      stage.style.setProperty('--down', b + 'px');
+      if (!v) return;
+      v.edge = { t, b };
+      v.tight = narrow.matches;
+      v.pad = { t: narrow.matches ? t : 0, b: narrow.matches || below ? b : 0, r: open && !below ? paint.offsetWidth + 12 : 0 };
+      v.dirty = true;
+    };
+    const eye = new ResizeObserver(fit);
+    [stage, up, down, paint].forEach(x => x && eye.observe(x));
 
     // 室內場域只掃到裡面，從外面看邊界會糊，所以人只能在裡面走，但看得到窗外的景色；乾淨的模型（outside）可以從外面看
     let setMode = () => {};
@@ -161,7 +178,7 @@
         setMode(ver);
         if (ver === best) setTimeout(() => { if (my === route && current === best && no === turn) { failed = false; mark(false); } }, 6000);
         const can = ver.layers.length === 1 && ver.layers[0].type === 'splat';
-        if (paintBtn) { paintBtn.hidden = !can; if (!can) { paint.hidden = true; press(paintBtn, false); } }
+        if (paintBtn) { paintBtn.hidden = !can; if (!can) { paint.hidden = true; stage.classList.remove('painting'); press(paintBtn, false); } }
         quiet = '';
         if (soft) tell(''); else say('');
         return true;
@@ -285,7 +302,6 @@
       const change = h('button', { class: 'swap', type: 'button', onclick: () => { keys = !keys; try { localStorage.setItem('ivw-control', keys ? 'keys' : 'stick'); } catch (e) { /* 同上 */ } v.stick = [0, 0]; panel(); } });
       const box = h('div', { class: 'pad', hidden: true }, who, pad, stick, change);
       stage.append(box);
-      new ResizeObserver(() => { box.style.bottom = down.offsetHeight + 22 + 'px'; }).observe(down);
       panel = () => {
         const f = !!v.follow;
         box.hidden = !v.car && !v.inside;          // 從外面環繞看、又沒有車時用不到
@@ -409,12 +425,17 @@
       const set = c => { g.parts.forEach(i => { if (c) v.colors[i] = [1, 3, 5].map(k => parseInt(c.slice(k, k + 2), 16) / 255); else delete v.colors[i]; }); b.forEach((x, k) => press(x, ['', ...SWATCH][k] === c)); v.dirty = true; };
       return { el: h('div', { class: 'row' }, h('span', {}, g.name), b), set };
     });
-    return h('div', { class: 'paint', role: 'group', 'aria-label': '換色' }, h('div', { class: 'looks' }, (R.looks || []).map(l => h('button', { class: 'btn', type: 'button', onclick: () => rows.forEach((r, i) => r.set(l.colors[i] || '')) }, l.name))), rows.map(r => r.el));
+    // 小螢幕一次只列一個部位，才不會蓋住車
+    const tabs = R.groups.map((g, i) => h('button', { class: 'btn', type: 'button', onclick: () => choose(i) }, g.name));
+    const choose = i => { tabs.forEach((b, k) => press(b, k === i)); rows.forEach((r, k) => r.el.classList.toggle('on', k === i)); };
+    choose(0);
+    return h('div', { class: 'paint', role: 'group', 'aria-label': '換色' }, h('div', { class: 'looks' }, (R.looks || []).map(l => h('button', { class: 'btn', type: 'button', onclick: () => rows.forEach((r, i) => r.set(l.colors[i] || '')) }, l.name))), h('div', { class: 'part' }, tabs), rows.map(r => r.el));
   }
 
   // ---------- 路由 ----------
   async function go() {
     const my = ++route, p = location.hash.replace(/^#\/?/, '');
+    document.body.classList.remove('in-asset');
     if (viewer) { viewer.destroy(); viewer = null; }
     window.IVW = null;
     try {
