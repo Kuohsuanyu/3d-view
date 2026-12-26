@@ -506,7 +506,7 @@ void main(){
           if (g) { this.car.pose[0] = g[0] + drag.off[0]; this.car.pose[1] = g[1] + drag.off[1]; this.touch(); if (this.o.onCar) this.o.onCar(); }
         } else if (this.follow) { this.follow.az -= dx * .006; this.follow.el = clamp(this.follow.el + dy * .005, .08, 1.35); }
         else if (e.buttons & 6 || e.shiftKey) this.pan(dx, dy);
-        else if (this.inside) this.look(dx * .0045, (e.pointerType === 'touch' ? dy : -dy) * .004);   // 手機往上滑就往上看
+        else if (this.inside) { const s = e.pointerType === 'touch' ? -1 : 1; this.look(s * dx * .0045, -s * dy * .004); }   // 手機往哪邊滑就往哪邊看
         else { this.pos.az -= dx * .006; this.pos.el += dy * .005; this.keep(); }
       });
       for (const t of ['pointerup', 'pointercancel']) c.addEventListener(t, e => { pt.delete(e.pointerId); pd = 0; drag = null; });
