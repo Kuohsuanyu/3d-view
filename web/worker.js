@@ -24,7 +24,7 @@ async function download(url, onProgress) {
     if (at + value.length > total) throw new Error('檔案大小不符');
     out.set(value, at);
     at += value.length;
-    if (at - last > total / 50) { last = at; onProgress(at / total); }
+    if (at - last > total / 50) { last = at; onProgress(at / total, total); }
   }
   if (at !== total) throw new Error('下載中斷');
   return out;
@@ -77,14 +77,13 @@ function mesh(u) {
   return { D, P, col, idx: new Uint32Array(u.buffer.slice(o, o + D.nf * 12)) };
 }
 
-let bin = new Uint16Array(0), src = new Uint32Array(0);
+let bin = new Uint16Array(0), src = new Uint32Array(0), depth = new Float32Array(0), spare = null;   // 重複使用，手機記憶體才不會一直長
 const K = 65536, count = new Uint32Array(K + 1);
 
 function sort({ d, e, pose, use, g }) {
   let cap = 0;
   sets.forEach((s, k) => { if (s && use[k]) cap += s.n; });
-  if (bin.length < cap) { bin = new Uint16Array(cap); src = new Uint32Array(cap); }
-  const depth = new Float32Array(cap);
+  if (bin.length < cap || bin.length > cap * 2) { bin = new Uint16Array(cap); src = new Uint32Array(cap); depth = new Float32Array(cap); spare = null; }
   let m = 0, lo = 1e9, hi = -1e9;
   sets.forEach((s, k) => {
     if (!s || !use[k]) return;
@@ -94,13 +93,15 @@ function sort({ d, e, pose, use, g }) {
       off += a * pose[0] + b * pose[1] + c * pose[2];
       [a, b] = [a * cs + b * sn, -a * sn + b * cs];
     }
-    const P = s.P, tag = k ? 0x80000000 : 0;
-    for (let i = 0, j = 0; i < s.n; i++, j += 3) {
-      const v = P[j] * a + P[j + 1] * b + P[j + 2] * c + off;
-      if (v < 0.05) continue;       // 在鏡頭後面的不畫
-      depth[m] = v; src[m++] = (i | tag) >>> 0;
-      if (v < lo) lo = v;
-      if (v > hi) hi = v;
+    const tag = k ? 0x80000000 : 0;
+    for (const { P, base } of s.parts) {
+      for (let i = base, j = 0; j < P.length; i++, j += 3) {
+        const v = P[j] * a + P[j + 1] * b + P[j + 2] * c + off;
+        if (v < 0.05) continue;       // 在鏡頭後面的不畫
+        depth[m] = v; src[m++] = (i | tag) >>> 0;
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
     }
   });
   count.fill(0);
@@ -108,17 +109,19 @@ function sort({ d, e, pose, use, g }) {
   const ih = 1 / hi, k = (K - 1) / Math.max(1 / lo - ih, 1e-9);
   for (let i = 0; i < m; i++) { const q = Math.min(K - 1, (1 / depth[i] - ih) * k) | 0; bin[i] = q; count[q + 1]++; }
   for (let i = 0; i < K; i++) count[i + 1] += count[i];
-  const O = new Uint32Array(m);
+  const O = spare && spare.length >= m ? spare : new Uint32Array(cap);
+  spare = null;
   for (let i = 0; i < m; i++) O[count[bin[i]]++] = src[i];
-  postMessage({ type: 'sorted', O, g }, [O.buffer]);
+  postMessage({ type: 'sorted', O, m, g }, [O.buffer]);
 }
 
 onmessage = async ev => {
   const q = ev.data;
   if (q.cmd === 'sort') return sort(q);
-  if (q.cmd === 'use') { sets[q.slot] = q.P ? { P: q.P, n: q.P.length / 3 } : null; return; }
+  if (q.cmd === 'back') { spare = q.O; return; }          // 畫面用完的順序表還回來
+  if (q.cmd === 'use') { sets[q.slot] = q.parts ? { parts: q.parts, n: q.parts.reduce((s, x) => s + x.P.length / 3, 0) } : null; return; }
   try {
-    const u = await download(q.url, p => postMessage({ type: 'progress', id: q.id, p }));
+    const u = q.data ? new Uint8Array(q.data) : await download(q.url, (p, w) => postMessage({ type: 'progress', id: q.id, p, w }));
     if (q.cmd === 'splat') {
       const r = splat(u);
       postMessage({ type: 'done', id: q.id, r }, [r.X.buffer, r.P.buffer]);

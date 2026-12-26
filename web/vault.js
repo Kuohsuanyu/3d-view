@@ -7,7 +7,43 @@
   const hex = u => [...u].map(b => b.toString(16).padStart(2, '0')).join('');
   const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const el = (tag, attrs, ...kids) => { const e = document.createElement(tag); Object.entries(attrs || {}).forEach(([k, v]) => e.setAttribute(k, v)); e.append(...kids); return e; };
+  const Q = '?v=c5841b5d';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
   class WrongKey extends Error {}
+
+  /** 下載一個檔。20 秒沒有任何資料就重來，最多三次；邊收邊放進同一塊記憶體 */
+  async function pull(file, onProgress) {
+    for (let n = 1; ; n++) {
+      const stop = new AbortController();
+      let t = 0;
+      const alive = () => { clearTimeout(t); t = setTimeout(() => stop.abort(), 20000); };
+      try {
+        alive();
+        const r = await fetch(file, { cache: 'no-cache', signal: stop.signal });
+        if (r.status === 404) throw new WrongKey('找不到檔案');
+        if (!r.ok) throw new Error('下載失敗（' + r.status + '）');
+        const total = +r.headers.get('Content-Length') || 0;
+        if (!r.body) return new Uint8Array(await r.arrayBuffer());
+        const rd = r.body.getReader();
+        let u = new Uint8Array(total || 65536), at = 0, last = 0;
+        for (;;) {
+          const { done, value } = await rd.read();
+          if (done) break;
+          alive();
+          if (at + value.length > u.length) { const w = new Uint8Array(Math.max(at + value.length, Math.ceil(u.length * 1.5))); w.set(u.subarray(0, at)); u = w; }
+          u.set(value, at);
+          at += value.length;
+          if (onProgress && total && at - last > total / 50) { last = at; onProgress(Math.min(1, at / total), total); }
+        }
+        if (onProgress) onProgress(1, at);
+        return u.subarray(0, at);
+      } catch (e) {
+        if (e instanceof WrongKey) throw e;
+        if (n >= 3) throw stop.signal.aborted ? new Error('網路沒有回應，請確認網路後再試。') : e;
+        clearTimeout(t);
+        await new Promise(ok => setTimeout(ok, 700 * n));
+      } finally { clearTimeout(t); }
+    }
+  }
 
   async function passwordToMaster(password, info) {
     const k = await S.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
@@ -25,24 +61,7 @@
 
     async function read(url, onProgress) {
       const path = rel(url), id = hex(new Uint8Array(await S.sign('HMAC', nam, enc.encode(path))).subarray(0, 16));
-      const r = await fetch('d/' + id + '.bin', { cache: 'no-cache' });
-      if (r.status === 404) throw new WrongKey('找不到檔案');
-      if (!r.ok) throw new Error('下載失敗（' + r.status + '）');
-      const total = +r.headers.get('Content-Length') || 0;
-      let u;
-      if (!r.body || !total || !onProgress) u = new Uint8Array(await r.arrayBuffer());
-      else {
-        const parts = [], rd = r.body.getReader();
-        let at = 0, last = 0;
-        for (;;) {
-          const { done, value } = await rd.read();
-          if (done) break;
-          parts.push(value);
-          at += value.length;
-          if (at - last > total / 50) { last = at; onProgress(Math.min(1, at / total)); }
-        }
-        u = new Uint8Array(await new Blob(parts).arrayBuffer());
-      }
+      const u = await pull('d/' + id + '.bin', onProgress);
       if (u.length < 64) throw new Error('下載中斷，請再試一次');
       const body = u.subarray(0, u.length - 32), digest = new Uint8Array(await S.digest('SHA-256', body)), name = enc.encode(path);
       const seal = new Uint8Array(32 + name.length);
@@ -55,6 +74,7 @@
     const url = async (p, onProgress) => URL.createObjectURL(new Blob([await read(p, onProgress)], { type: kind(rel(p)) }));
     return {
       json: async p => JSON.parse(new TextDecoder().decode(await read(p))),
+      data: read,                                              // 解密後的內容（ArrayBuffer）
       url,                                                     // 用完要自己 revokeObjectURL
       picture: p => { if (!pictures.has(p)) pictures.set(p, url(p)); return pictures.get(p); }
     };
@@ -65,8 +85,8 @@
   async function start(vault) {
     await vault.json('catalog.json');                          // 密碼不對時，這裡就會失敗
     window.IvwVault = vault;
-    await script('web/viewer.js');
-    await script('web/app.js');
+    await script('web/viewer.js' + Q);
+    await script('web/app.js' + Q);
   }
 
   const stop = (title, text) => app.replaceChildren(el('div', { class: 'stop' }, el('h1', {}, title), el('p', {}, text)));

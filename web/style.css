@@ -68,6 +68,7 @@ button,input,select{font:inherit;color:inherit}
 .msg i{display:block;height:4px;margin-top:10px;background:var(--line);border-radius:2px;overflow:hidden}
 .msg i b{display:block;height:100%;width:0;background:var(--red)}
 .hint{position:absolute;left:50%;top:64px;transform:translateX(-50%);padding:6px 14px;border-radius:7px;background:rgba(29,33,38,.82);color:#fff;font-size:14px;white-space:nowrap;pointer-events:none}
+.hint.note{top:104px;max-width:92%;white-space:normal;text-align:center;width:max-content}
 .pad{position:absolute;left:16px;bottom:80px;display:grid;gap:8px;justify-items:center}
 .who{display:flex}
 .who .btn{border-radius:0;min-height:36px;padding:5px 14px;background:rgba(255,255,255,.94)}
@@ -129,6 +130,7 @@ button,input,select{font:inherit;color:inherit}
   .filter input{margin-left:0;width:100%}
   .tools .btn,.tools select{padding:6px 10px;font-size:14px}
   .hint{top:108px}
+  .hint.note{top:148px}
   .who{order:1}
 }
 @media(max-width:480px){.brand span{display:none}.row>span{width:6.5em}.sw{width:23px;height:23px}}

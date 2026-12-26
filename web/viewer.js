@@ -94,11 +94,12 @@ void main(){
       this.dirty = true;
       this.token = 0;
       this.setup();
-      this.worker = new Worker(new URL('worker.js', document.querySelector('script[src$="viewer.js"]').src));
+      const me = new URL(document.querySelector('script[src*="viewer.js"]').src);
+      this.worker = new Worker(new URL('worker.js' + me.search, me));
       this.worker.onmessage = e => this.onWorker(e.data);
       this.controls();
       this.raf = requestAnimationFrame(t => this.frame(t));
-      this.cv.addEventListener('webglcontextlost', e => { e.preventDefault(); this.fail('顯示卡中斷了，請重新整理頁面。'); });
+      this.cv.addEventListener('webglcontextlost', e => { e.preventDefault(); if (this.dead) return; if (!this.o.onLost || !this.o.onLost()) this.fail('顯示卡中斷了，請重新整理頁面。'); });
     }
 
     fail(m) { if (this.o.onError) this.o.onError(m); }
@@ -187,51 +188,64 @@ void main(){
     onWorker(m) {
       if (m.type === 'sorted') {
         this.busy = false;
-        if (m.g !== this.gen || this.dead) return;
-        const gl = this.gl;
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.ib);
-        gl.bufferData(gl.ARRAY_BUFFER, m.O, gl.DYNAMIC_DRAW);
-        this.ready = m.O.length;
-        this.dirty = true;
+        if (this.dead) return;
+        if (m.g === this.gen) {
+          const gl = this.gl;
+          gl.bindBuffer(gl.ARRAY_BUFFER, this.ib);
+          gl.bufferData(gl.ARRAY_BUFFER, m.O, gl.DYNAMIC_DRAW, 0, m.m);
+          this.ready = m.m;
+          this.wait = 0;
+          this.dirty = true;
+        }
+        this.worker.postMessage({ cmd: 'back', O: m.O }, [m.O.buffer]);
         return;
       }
       const j = this.jobs.get(m.id);
       if (!j) return;
-      if (m.type === 'progress') { if (!window.IvwVault) j.p = m.p; return this.progress(); }
+      if (m.type === 'progress') { j.p = m.p; j.w = m.w; return this.progress(); }
       this.jobs.delete(m.id);
+      this.got = this.jobs.size ? (this.got || 0) + j.w : 0;
       if (m.type === 'done') j.ok(m.r); else j.no(new Error(m.message));
     }
 
     progress() {
-      const a = [...this.jobs.values()];
-      if (this.o.onProgress && a.length) this.o.onProgress(a.reduce((s, j) => s + j.p, 0) / a.length);
+      const a = [...this.jobs.values()], got = this.got || 0;       // 依檔案大小算，小檔先完成時進度才不會往回跳
+      if (this.o.onProgress && a.length) this.o.onProgress((got + a.reduce((s, j) => s + j.p * j.w, 0)) / (got + a.reduce((s, j) => s + j.w, 0)));
     }
 
     ask(cmd, url) {
       return new Promise((ok, no) => {
         const id = ++this.jobId;
-        const vault = window.IvwVault, job = { ok, no, p: 0 };
+        const vault = window.IvwVault, job = { ok, no, p: 0, w: 1 };
         this.jobs.set(id, job);
         if (!vault) return this.worker.postMessage({ cmd, url: new URL(url, location.href).href, id });
-        // 有密碼的展示網頁：先下載解密，再把暫時的網址交給背景工作
-        vault.url(url, p => { job.p = p; this.progress(); }).then(u => {
-          const free = f => r => { URL.revokeObjectURL(u); f(r); };
-          if (this.dead) return URL.revokeObjectURL(u);
-          job.ok = free(ok);
-          job.no = free(no);
-          this.worker.postMessage({ cmd, url: u, id });
-        }).catch(e => { this.jobs.delete(id); no(e); });
+        // 有密碼的展示網頁：先下載解密，再直接交給背景工作，不留第二份
+        vault.data(url, (p, w) => { job.p = p; job.w = w || 1; this.progress(); }).then(data => {
+          if (!this.dead) this.worker.postMessage({ cmd, data, id }, [data]);
+        }).catch(e => { this.jobs.delete(id); if (!this.jobs.size) this.got = 0; no(e); });
       });
     }
 
-    /** 場域分成近處和遠景兩個檔，接成一份一起排序 */
-    join(L) {
-      const S = L.filter(l => l.splat).map(l => l.splat);
-      if (S.length < 2) return S[0] || null;
-      const n = S.reduce((a, s) => a + s.n, 0), h = Math.ceil(n / 1024), X = new Uint32Array(8192 * h), P = new Float32Array(3 * n);
-      let at = 0;
-      for (const s of S) { X.set(s.X.subarray(0, 8 * s.n), 8 * at); P.set(s.P, 3 * at); at += s.n; }
-      return { D: S[0].D, X, P, n, h };
+    /** 場域分成近處和遠景兩個檔：放進同一張貼圖的不同列，一起排序 */
+    parts(L) { const S = L.filter(l => l.splat).map(l => l.splat); return S.length ? S : null; }
+
+    /** 一次傳幾列，手機不用同時準備一大塊記憶體 */
+    splatTex(S, h) {
+      const gl = this.gl, t = gl.createTexture(), step = 128;
+      while (gl.getError()) { /* 清掉之前的 */ }
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32UI, 2048, h);
+      let row = 0;
+      for (const s of S) {
+        for (let y = 0; y < s.h; y += step) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, row + y, 2048, Math.min(step, s.h - y), gl.RGBA_INTEGER, gl.UNSIGNED_INT, s.X, y * 8192);
+        row += s.h;
+        s.X = null;
+      }
+      if (gl.getError() === gl.OUT_OF_MEMORY) { gl.deleteTexture(t); throw new Error('這台裝置的記憶體放不下這個版本，請改用標準版。'); }
+      return t;
     }
 
     async layer(l) {
@@ -260,19 +274,20 @@ void main(){
       if (m.texture) gl.deleteTexture(m.texture);
     }
 
-    setSlot(k, s) {
-      const gl = this.gl;
+    setSlot(k, S) {
+      const gl = this.gl, h = S ? S.reduce((a, s) => a + s.h, 0) : 0;
+      if (h > gl.getParameter(gl.MAX_TEXTURE_SIZE)) throw new Error('這台裝置的顯示晶片放不下這個版本，請改用標準版。');
+      const next = S && { tex: this.splatTex(S, h), ref: S[0].D.ref };
       if (this.slots[k]) gl.deleteTexture(this.slots[k].tex);
-      this.slots[k] = null;
-      if (s) {
-        if (s.h > gl.getParameter(gl.MAX_TEXTURE_SIZE)) throw new Error('這台裝置的顯示晶片放不下這個版本，請改用標準版。');
-        this.slots[k] = { tex: this.dataTex(s.X, 2048, s.h), n: s.n, ref: s.D.ref };
-      }
-      this.worker.postMessage({ cmd: 'use', slot: k, P: s ? s.P : null }, s ? [s.P.buffer] : []);
+      this.slots[k] = next;
+      let row = 0;
+      const parts = S && S.map(s => { const base = row * 1024; row += s.h; return { P: s.P, base }; });
+      this.worker.postMessage({ cmd: 'use', slot: k, parts }, S ? S.map(s => s.P.buffer) : []);
       this.gen++;
       this.busy = false;
       this.last = null;
       if (!this.slots[0] && !this.slots[1]) this.ready = 0;
+      this.wait = this.ready ? performance.now() : 0;      // 新的順序排好之前，先留著上一個畫面
       this.dirty = true;
     }
 
@@ -280,9 +295,10 @@ void main(){
     async show(layers) {
       const t = ++this.token, L = await Promise.all(layers.map(l => this.layer(l)));
       if (t !== this.token || this.dead) { L.forEach(l => l.mesh && this.freeMesh(l.mesh)); return false; }
+      const mesh = L.filter(l => l.mesh).map(l => l.mesh);
+      try { this.setSlot(0, this.parts(L)); } catch (e) { mesh.forEach(m => this.freeMesh(m)); throw e; }
       this.main.forEach(m => this.freeMesh(m));
-      this.main = L.filter(l => l.mesh).map(l => l.mesh);
-      this.setSlot(0, this.join(L));
+      this.main = mesh;
       return true;
     }
 
@@ -292,7 +308,7 @@ void main(){
       const t = this.carToken, L = await Promise.all(layers.map(l => this.layer(l)));
       if (t !== this.carToken || this.dead) { L.forEach(l => l.mesh && this.freeMesh(l.mesh)); return false; }
       this.dropCar();
-      this.setSlot(1, this.join(L));
+      this.setSlot(1, this.parts(L));
       this.car = { pose: [...pose], box, meshes: L.filter(l => l.mesh).map(l => l.mesh) };
       this.touch();
       return true;
@@ -308,6 +324,9 @@ void main(){
     }
 
     touch() { this.dirty = true; this.last = null; }
+
+    /** 連畫 30 格，回傳一格要幾毫秒（中位數）。用來判斷這台裝置跑不跑得動更清楚的版本 */
+    pace() { return new Promise(ok => { this.test = { ok, g: [] }; }); }
 
     destroy() {
       this.dead = true;
@@ -579,6 +598,15 @@ void main(){
       else if (this.moving && ts - this.idle > 220) { this.moving = false; if (this.scale < 1) this.dirty = true; }
       const cw = this.cv.clientWidth, ch = this.cv.clientHeight;
       if (!cw || !ch) return;
+      if (this.wait) {
+        if (performance.now() - this.wait < 4000) return this.sortIfNeeded();
+        this.wait = 0;
+      }
+      if (this.test) {
+        const { ok, g } = this.test;
+        this.dirty = true;
+        if (g.push(gap) >= 30) { this.test = null; ok(g.slice(8).sort((a, b) => a - b)[11]); }
+      }
       const dpr = Math.min(devicePixelRatio || 1, cw < 700 ? 1.5 : 2), r = dpr * (this.moving ? this.scale : 1);
       const w = Math.round(cw * r), h = Math.round(ch * r), ow = Math.round(cw * dpr), oh = Math.round(ch * dpr);
       if (this.cv.width !== w || this.cv.height !== h) { this.cv.width = w; this.cv.height = h; this.dirty = true; }

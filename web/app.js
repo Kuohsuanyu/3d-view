@@ -29,10 +29,10 @@
   /** 圖片或影片封面：一般網頁直接給路徑，有密碼的網頁解密後再給 */
   function picture(e, attr, path) { if (vault) vault.picture(path).then(u => e.setAttribute(attr, u), err => console.error(err)); else e.setAttribute(attr, path); return e; }
 
-  // 記住正在開哪個版本。手機記憶體不夠時整頁會被關掉重開，這個記號會留著，下次就改用標準版
+  // 記住正在開高清版。手機記憶體不夠時整頁會被關掉，這個記號會留著，下次就只用標準版
   const risk = {
-    get: k => { try { return sessionStorage.getItem('try-' + k); } catch (e) { return null; } },
-    set: (k, v) => { try { if (v) sessionStorage.setItem('try-' + k, v); else sessionStorage.removeItem('try-' + k); } catch (e) { /* 不能存就算了 */ } }
+    get: k => { try { return localStorage.getItem('ivw-try-' + k); } catch (e) { return null; } },
+    set: (k, v) => { try { if (v) localStorage.setItem('ivw-try-' + k, v); else localStorage.removeItem('ivw-try-' + k); } catch (e) { /* 不能存就算了 */ } }
   };
 
   function stopPage(title, ...lines) { app.replaceChildren(h('div', { class: 'stop' }, h('h1', {}, title), lines.map(t => h('p', {}, t)))); }
@@ -97,6 +97,14 @@
     A.dir = dir;
     const bar = h('b'), text = h('span', { role: 'status' }), msg = h('div', { class: 'msg' }, text, h('i', {}, bar));
     const say = (t, p) => { msg.hidden = !t; text.textContent = t || ''; bar.parentNode.hidden = p === undefined; bar.style.width = (p || 0) * 100 + '%'; };
+    const note = h('p', { class: 'hint note', role: 'status', hidden: true });
+    let noteOff = 0;
+    const tell = (t, ms) => { clearTimeout(noteOff); note.hidden = !t; note.textContent = t || ''; if (ms) noteOff = setTimeout(() => { note.hidden = true; }, ms); };
+    let quiet = '';                              // 正在背景換成哪個版本
+    const progress = p => {
+      const n = p < .99 ? ' ' + Math.round(p * 100) + '%' : '，整理中…';
+      if (quiet && msg.hidden) tell(quiet + '載入中' + n); else say((text.dataset.t || '載入中') + n, p);
+    };
     const up = h('div', { class: 'tools up' }), down = h('div', { class: 'tools down' }), stage = h('div', { class: 'stage' }, up, down, msg);
     const side = h('aside', { class: 'side' });
     app.replaceChildren(h('div', { class: 'asset' }, stage, side));
@@ -104,16 +112,27 @@
 
     let v;
     try {
-      v = viewer = new Viewer(stage, { onProgress: p => say(text.textContent || '載入中…', p), onError: m => say(m), onSpin: s => spin && press(spin, s), onCar: () => check(), onFollow: s => chase(s), onKeys: k => lit(k) });
-      stage.append(up, down, msg);
+      v = viewer = new Viewer(stage, { onProgress: progress, onError: m => say(m), onLost: () => lost(), onSpin: s => spin && press(spin, s), onCar: () => check(), onFollow: s => chase(s), onKeys: k => lit(k) });
+      stage.append(up, down, msg, note);
     } catch (e) { console.error(e); say(e.message); }
 
     // 上方：版本、換色、全螢幕
     let current = null, spin = null, chase = () => {}, lit = () => {}, panel = () => {};
-    let first = V.versions.find(x => x.id === V.default) || V.versions[0];      // 預設用最清楚的版本
-    const failed = risk.get(A.id) === first.id, safe = V.versions.find(x => x.mb < first.mb && x.layers[0].type === first.layers[0].type);
-    if (failed && safe) first = safe;
-    addEventListener('pagehide', () => risk.set(A.id, ''), { once: true });          // 正常離開不算當掉
+    // 預設用最清楚的版本，但先顯示標準版，讓人馬上看得到東西，再在背景換上去
+    const best = V.versions.find(x => x.id === V.default) || V.versions[0];
+    const safe = V.versions.find(x => x.mb < best.mb && x.layers[0].type === best.layers[0].type) || null, first = safe || best;
+    let failed = !!safe && risk.get(A.id) === best.id, turn = 0, trying = false, weak = failed;       // weak：這台裝置只用標準版，放進來的車也一樣
+    const mark = on => { trying = on; if (safe) risk.set(A.id, on || failed ? best.id : ''); };
+    const lost = () => {                         // 顯示晶片放不下高清版：記下來，重開就用標準版
+      if (!safe || failed || !(trying || current === best)) return false;
+      failed = true;
+      mark(false);
+      location.reload();
+      return true;
+    };
+    const leave = () => { if (my !== route || document.hidden) mark(false); if (my !== route) document.removeEventListener('visibilitychange', leave); };
+    document.addEventListener('visibilitychange', leave);                            // 切到別的程式不算當掉
+    addEventListener('pagehide', () => mark(false), { once: true });                 // 正常離開也不算
     const pick = h('select', { 'aria-label': '顯示版本', onchange: () => { pick.blur(); load(pick.value); } }, V.versions.map(x => h('option', { value: x.id }, x.name + (x.mb ? '（' + x.mb + ' MB）' : ''))));
     up.append(h('a', { class: 'btn', href: '#/' }, '← 主畫面'), pick);
     const toggle = (t, on, f) => { const b = h('button', { class: 'btn', type: 'button', 'aria-pressed': String(on), onclick: () => { const s = b.getAttribute('aria-pressed') !== 'true'; press(b, s); f(s); } }, t); return b; };
@@ -129,20 +148,48 @@
 
     // 室內場域只掃到裡面，從外面看邊界會糊，所以人只能在裡面走，但看得到窗外的景色；乾淨的模型（outside）可以從外面看
     let setMode = () => {};
-    async function load(id) {
-      const ver = V.versions.find(x => x.id === id) || first;
-      pick.value = ver.id;
-      say('載入' + ver.name + '…', 0);
-      risk.set(A.id, ver.id);
+    async function load(id, soft) {              // soft：在背景換，畫面照常可以操作
+      const ver = V.versions.find(x => x.id === id) || first, no = ++turn;
+      quiet = soft ? ver.name.split('，').pop() + '版' : '';
+      tell('');
+      if (!soft) { pick.value = ver.id; text.dataset.t = '載入' + ver.name; say(text.dataset.t + '…', 0); }
+      mark(ver === best);
       try {
-        if (!await v.show(layersOf(A, ver))) return;
+        if (!await v.show(layersOf(A, ver))) return false;
         current = ver;
+        pick.value = ver.id;
         setMode(ver);
-        setTimeout(() => { if (current === ver) risk.set(A.id, ''); }, 6000);
+        if (ver === best) setTimeout(() => { if (my === route && current === best && no === turn) { failed = false; mark(false); } }, 6000);
         const can = ver.layers.length === 1 && ver.layers[0].type === 'splat';
         if (paintBtn) { paintBtn.hidden = !can; if (!can) { paint.hidden = true; press(paintBtn, false); } }
-        say('');
-      } catch (e) { console.error(e); if (my === route) say(ver.name + '載入失敗：' + e.message); }
+        quiet = '';
+        if (soft) tell(''); else say('');
+        return true;
+      } catch (e) {
+        console.error(e);
+        if (my !== route || no !== turn) return false;
+        quiet = '';
+        mark(false);
+        if (soft) tell('高清版沒有載完，先用標準版。可以從左上角再選一次。', 7000); else say(ver.name + '載入失敗：' + e.message + ' 可以從左上角再選一次。');
+        return false;
+      }
+    }
+
+    /** 標準版出來後，這台裝置跑得動才換成高清版 */
+    async function upgrade() {
+      const slow = '這台裝置比較慢，先用標準版。左上角可以改選高清。';
+      if (failed) return tell('這台裝置開高清版時中斷過，先用標準版。左上角可以再選。', 7000);
+      if (navigator.deviceMemory < 4) { weak = true; return tell(slow, 7000); }
+      let no = turn;
+      const ms = await v.pace();
+      if (my !== route || no !== turn) return;
+      if (ms > 45) { weak = true; return tell(slow, 7000); }
+      if (!await load(best.id, true)) return;
+      no = turn;
+      const after = await v.pace();
+      if (my !== route || no !== turn || after < 140) return;
+      weak = true;
+      if (await load(safe.id, true)) tell(slow, 7000);
     }
 
     if (v) {
@@ -185,7 +232,7 @@
       };
       setMode(first);
       v.spin = auto;
-      load(first.id).then(() => { if (failed && safe && my === route) { say('這台裝置開高清版時中斷過，先用標準版。'); setTimeout(() => say(''), 4000); } });
+      load(first.id).then(ok => { if (ok && safe && my === route) upgrade(); });
     }
 
     // 右側資料
@@ -292,8 +339,11 @@
         try {
           const dir2 = path + '/', C = await json(dir2 + 'asset.json');
           C.dir = dir2;
-          const ver = C.preview.versions.find(x => x.place) || C.preview.versions[0], s = area.spawn || [0, 0, 0], d2 = C.dimensions_m;
-          say('載入' + C.name.zh + '…', 0);
+          let ver = C.preview.versions.find(x => x.place) || C.preview.versions[0];
+          if (weak) ver = C.preview.versions.filter(x => x.layers[0].type === ver.layers[0].type).reduce((a, x) => x.mb < a.mb ? x : a, ver);
+          const s = area.spawn || [0, 0, 0], d2 = C.dimensions_m;
+          text.dataset.t = '載入' + C.name.zh;
+          say(text.dataset.t + '…', 0);
           name = C.name.zh;
           wide = d2.width;
           sizeText = dimText(d2);
@@ -302,7 +352,7 @@
           sel.value = quick.value = path;
           quick.lastChild.hidden = false;
           panel();
-          stage.querySelectorAll('.hint').forEach(x => x.remove());
+          stage.querySelectorAll('.hint:not(.note)').forEach(x => x.remove());
           check();
           v.setFollow(true);
         } catch (e) { console.error(e); if (my === route) { say('車輛載入失敗：' + e.message); if (!v.car) sel.value = quick.value = ''; } }
