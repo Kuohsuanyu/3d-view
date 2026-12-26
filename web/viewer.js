@@ -1,0 +1,760 @@
+/* 3D 檢視器（WebGL2，沒有用任何外部函式庫）。
+   能同時畫：高斯潑濺、上色網格、貼圖網格，以及一台可以在場域裡拖動的車。 */
+'use strict';
+
+const Viewer = (() => {
+  const FONT = '"Microsoft JhengHei UI","Microsoft JhengHei","PingFang TC","Noto Sans TC",sans-serif';
+  const PROJ = `vec4 proj(vec3 c){return vec4(F.x*c.x*2./S.x,-F.y*c.y*2./S.y,(c.z-.1)/(c.z+.1)*c.z,c.z);}`;
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  const SPLAT_VS = `#version 300 es
+precision highp float;precision highp int;precision highp usampler2D;
+uniform usampler2D T0,T1;uniform mat4 V;uniform vec2 F,S;uniform vec4 O,clipR;uniform float clipZ;
+uniform vec4 PC[32];uniform vec2 PK[32];in vec2 q;in uint i;out vec4 vc;out vec2 vp;
+void main(){
+  bool car=(i&0x80000000u)!=0u;uint k=i&0x7fffffffu;ivec2 a=ivec2(int(k&1023u)*2,int(k>>10));
+  uvec4 A,B;if(car){A=texelFetch(T1,a,0);B=texelFetch(T1,a+ivec2(1,0),0);}else{A=texelFetch(T0,a,0);B=texelFetch(T0,a+ivec2(1,0),0);}
+  vec3 p=uintBitsToFloat(A.xyz);gl_Position=vec4(0,0,2,1);if(!car&&(p.z>clipZ||p.x<clipR.x||p.y<clipR.y||p.x>clipR.z||p.y>clipR.w))return;
+  vec2 u=unpackHalf2x16(B.x),v=unpackHalf2x16(B.y),w=unpackHalf2x16(B.z);
+  mat3 C=mat3(u.x,u.y,v.x,u.y,v.y,w.x,v.x,w.x,w.y)/1e4;mat3 R=mat3(V);
+  if(car){float cs=cos(O.w),sn=sin(O.w);mat3 Q=mat3(cs,sn,0,-sn,cs,0,0,0,1);p=Q*p+O.xyz;R=R*Q;}
+  vec4 c=V*vec4(p,1.);float z=c.z;if(z<.08)return;
+  mat3 J=mat3(F.x/z,0,0,0,F.y/z,0,-F.x*c.x/(z*z),-F.y*c.y/(z*z),0);mat3 M=J*R;mat3 K=M*C*transpose(M);
+  float a1=K[0][0]+.05,b=K[0][1],d=K[1][1]+.05,m=.5*(a1+d),r=length(vec2(.5*(a1-d),b)),l1=m+r,l2=max(m-r,.05);
+  vec2 e=abs(b)<1e-6?(a1>=d?vec2(1,0):vec2(0,1)):normalize(vec2(b,l1-a1));
+  vec2 x=min(sqrt(2.*l1),1024.)*e,y=min(sqrt(2.*l2),1024.)*vec2(e.y,-e.x);
+  vc=vec4(A.w&255u,(A.w>>8)&255u,(A.w>>16)&255u,A.w>>24)/255.;
+  int id=int(B.w&31u);
+  if(!car&&PC[id].a>0.){          // 換色：保留原本的明暗，只換油漆的部分
+    vec3 g=vc.rgb;float mx=max(g.r,max(g.g,g.b)),mn=min(g.r,min(g.g,g.b)),h;vec3 n;
+    if(PK[id].x<1.5){h=smoothstep(id==1?.03:.10,id==1?.16:.32,(g.r-max(g.g,g.b))/max(g.r,.02));n=PC[id].rgb*min(g.r/PK[id].y,1.5)+max(mn-.22*mx,0.)*.8;}
+    else{float L=(g.r+g.g+g.b)/3.;h=(1.-smoothstep(.38,.62,(mx-mn)/max(mx,.02)))*(1.-smoothstep(.55,.8,L));n=PC[id].rgb*min(pow(clamp(L/PK[id].y,.02,4.),.7),1.+.7*(1.-max(PC[id].r,max(PC[id].g,PC[id].b))));}
+    vc.rgb=mix(g,min(n,1.),h);
+  }
+  vp=q;vec2 o=vec2(F*c.xy/z)*2./S+(q.x*x+q.y*y)*2./S;
+  gl_Position=vec4(o.x,-o.y,(z-.1)/(z+.1),1);
+}`;
+  const SPLAT_FS = `#version 300 es
+precision highp float;in vec4 vc;in vec2 vp;out vec4 o;
+void main(){float A=dot(vp,vp);if(A>4.5)discard;float a=exp(-A)*vc.a;o=vec4(vc.rgb*a,a);}`;
+
+  const MESH_VS = `#version 300 es
+precision highp float;uniform mat4 V;uniform vec2 F,S;uniform vec4 O;
+in vec3 p;in vec4 c;in vec2 t;out vec4 vc;out vec2 vt;out vec3 wp;${PROJ}
+void main(){float cs=cos(O.w),sn=sin(O.w);wp=vec3(cs*p.x-sn*p.y,sn*p.x+cs*p.y,p.z)+O.xyz;vc=c;vt=t;gl_Position=proj((V*vec4(wp,1.)).xyz);}`;
+  const MESH_FS = `#version 300 es
+precision highp float;uniform sampler2D X;uniform float mode,clipZ,alpha;uniform vec3 eye;
+in vec4 vc;in vec2 vt;in vec3 wp;out vec4 o;
+void main(){
+  if(mode<1.5&&wp.z>clipZ)discard;
+  if(mode>2.5){vec2 h=.5-abs(vt-.5);vec2 s=smoothstep(0.,.32,h);float a=.42*s.x*s.y;o=vec4(vec3(.08,.09,.11)*a,a);return;}
+  vec3 n=normalize(cross(dFdx(wp),dFdy(wp)));vec3 v=normalize(eye-wp);if(dot(n,v)<0.)n=-n;
+  float l=.62+.3*max(dot(n,normalize(vec3(.35,.3,.9))),0.)+.12*max(dot(n,v),0.);
+  if(mode<1.5){o=vec4(vc.rgb*l*alpha,alpha);return;}
+  vec3 g=vt.x<0.?vec3(.13,.135,.14)*l:texture(X,vt).rgb*(.8+.25*l);o=vec4(g,1);
+}`;
+
+  return class {
+    constructor(box, opts) {
+      this.box = box;
+      this.o = opts || {};
+      this.cv = document.createElement('canvas');
+      this.ov = document.createElement('canvas');
+      this.cv.className = 'gl';
+      this.ov.className = 'over';
+      this.cv.tabIndex = 0;
+      this.cv.setAttribute('role', 'img');
+      this.cv.setAttribute('aria-label', '3D 預覽。拖曳轉動，滾輪縮放或前後走，右鍵拖曳平移；鍵盤方向鍵轉動，加減號縮放，WASD 移動。');
+      box.append(this.cv, this.ov);
+      this.ctx = this.ov.getContext('2d');
+      const gl = this.gl = this.cv.getContext('webgl2', { antialias: true, alpha: true, premultipliedAlpha: true });
+      if (!gl) throw new Error('這個瀏覽器不支援 WebGL2，請改用新版 Chrome、Edge、Firefox 或 Safari。');
+      this.PS = this.prog(SPLAT_VS, SPLAT_FS);
+      this.PM = this.prog(MESH_VS, MESH_FS);
+      this.pos = { az: .75, el: .42, dist: 3, tg: [0, 0, .3] };
+      this.limit = { near: .3, far: 60 };
+      this.slots = [null, null];
+      this.main = [];               // 主體的網格
+      this.car = null;              // {pose:[x,y,z,yaw], box, meshes:[], splat:bool}
+      this.clip = null;
+      this.inside = null;           // [x0,y0,z0,x1,y1,z1]：有設定時人只能在這個範圍裡走
+      this.walk = 0;                // 按住前進 1、後退 -1
+      this.stick = [0, 0];          // 搖桿開車：[前後, 左右]，-1 到 1
+      this.keys = new Set();        // 鍵盤開車時按住的鍵
+      this.follow = null;           // 跟在車後面：{az 偏移, el, dist}
+      this.area = null;             // 車子中心可以到的範圍 [x0,y0,x1,y1]
+      this.colors = {};
+      this.recolor = null;
+      this.scale = 1;
+      this.gen = 0;
+      this.jobs = new Map();
+      this.jobId = 0;
+      this.last = null;
+      this.ready = 0;
+      this.dirty = true;
+      this.token = 0;
+      this.setup();
+      this.worker = new Worker(new URL('worker.js', document.querySelector('script[src$="viewer.js"]').src));
+      this.worker.onmessage = e => this.onWorker(e.data);
+      this.controls();
+      this.raf = requestAnimationFrame(t => this.frame(t));
+      this.cv.addEventListener('webglcontextlost', e => { e.preventDefault(); this.fail('顯示卡中斷了，請重新整理頁面。'); });
+    }
+
+    fail(m) { if (this.o.onError) this.o.onError(m); }
+
+    prog(v, f) {
+      const gl = this.gl, p = gl.createProgram();
+      for (const [t, s] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) {
+        const o = gl.createShader(t);
+        gl.shaderSource(o, s);
+        gl.compileShader(o);
+        if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o));
+        gl.attachShader(p, o);
+      }
+      ['q', 'i', 'p', 'c', 't'].forEach((n, k) => gl.bindAttribLocation(p, [0, 1, 0, 1, 2][k], n));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+      const u = {};
+      for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) {
+        const n = gl.getActiveUniform(p, i).name;
+        u[n.replace('[0]', '')] = gl.getUniformLocation(p, n);
+      }
+      return { p, u };
+    }
+
+    buf(kind, data, loc, size, type, norm, div) {
+      const gl = this.gl, b = gl.createBuffer();
+      gl.bindBuffer(kind, b);
+      if (data) gl.bufferData(kind, data, gl.STATIC_DRAW);
+      if (loc !== undefined) {
+        gl.enableVertexAttribArray(loc);
+        if (type === gl.UNSIGNED_INT) gl.vertexAttribIPointer(loc, size, type, 0, 0);
+        else gl.vertexAttribPointer(loc, size, type, !!norm, 0, 0);
+        if (div) gl.vertexAttribDivisor(loc, div);
+      }
+      return b;
+    }
+
+    setup() {
+      const gl = this.gl, A = gl.ARRAY_BUFFER;
+      this.vaoS = gl.createVertexArray();
+      gl.bindVertexArray(this.vaoS);
+      this.buf(A, new Float32Array([-2.12, -2.12, 2.12, -2.12, 2.12, 2.12, -2.12, 2.12]), 0, 2, gl.FLOAT);
+      this.ib = this.buf(A, null, 1, 1, gl.UNSIGNED_INT, false, 1);
+      this.quad = gl.createVertexArray();
+      gl.bindVertexArray(this.quad);
+      this.quadP = this.buf(A, new Float32Array(12), 0, 3, gl.FLOAT);
+      this.buf(A, new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2, 2, gl.FLOAT);
+      gl.bindVertexArray(null);
+      this.blank = this.dataTex(new Uint32Array(8), 2, 1);
+      this.white = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.white);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([200, 200, 200, 255]));
+    }
+
+    dataTex(X, w, h) {
+      const gl = this.gl, t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, w, h, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, X);
+      return t;
+    }
+
+    async imageTex(url) {
+      const gl = this.gl, vault = window.IvwVault;
+      if (vault) url = await vault.picture(url);
+      return new Promise((ok, no) => {
+        const im = new Image();
+        im.onload = () => {
+          const t = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, t);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.generateMipmap(gl.TEXTURE_2D);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 3);
+          ok(t);
+        };
+        im.onerror = () => no(new Error('貼圖載入失敗'));
+        im.src = url;
+      });
+    }
+
+    // ---------- 載入 ----------
+    onWorker(m) {
+      if (m.type === 'sorted') {
+        this.busy = false;
+        if (m.g !== this.gen || this.dead) return;
+        const gl = this.gl;
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.ib);
+        gl.bufferData(gl.ARRAY_BUFFER, m.O, gl.DYNAMIC_DRAW);
+        this.ready = m.O.length;
+        this.dirty = true;
+        return;
+      }
+      const j = this.jobs.get(m.id);
+      if (!j) return;
+      if (m.type === 'progress') { if (!window.IvwVault) j.p = m.p; return this.progress(); }
+      this.jobs.delete(m.id);
+      if (m.type === 'done') j.ok(m.r); else j.no(new Error(m.message));
+    }
+
+    progress() {
+      const a = [...this.jobs.values()];
+      if (this.o.onProgress && a.length) this.o.onProgress(a.reduce((s, j) => s + j.p, 0) / a.length);
+    }
+
+    ask(cmd, url) {
+      return new Promise((ok, no) => {
+        const id = ++this.jobId;
+        const vault = window.IvwVault, job = { ok, no, p: 0 };
+        this.jobs.set(id, job);
+        if (!vault) return this.worker.postMessage({ cmd, url: new URL(url, location.href).href, id });
+        // 有密碼的展示網頁：先下載解密，再把暫時的網址交給背景工作
+        vault.url(url, p => { job.p = p; this.progress(); }).then(u => {
+          const free = f => r => { URL.revokeObjectURL(u); f(r); };
+          if (this.dead) return URL.revokeObjectURL(u);
+          job.ok = free(ok);
+          job.no = free(no);
+          this.worker.postMessage({ cmd, url: u, id });
+        }).catch(e => { this.jobs.delete(id); no(e); });
+      });
+    }
+
+    async layer(l) {
+      if (l.type === 'splat') return { splat: await this.ask('splat', l.file) };
+      const r = await this.ask('mesh', l.file), gl = this.gl, A = gl.ARRAY_BUFFER, vao = gl.createVertexArray();
+      const texture = r.uv && await this.imageTex(new URL(r.D.texture, new URL(l.file, location.href)).href);
+      const bufs = [];
+      gl.bindVertexArray(vao);
+      bufs.push(this.buf(A, r.P, 0, 3, gl.FLOAT));
+      if (r.uv) {
+        const n = r.D.n - r.D.nfill, uv = new Float32Array(r.D.n * 2);
+        for (let i = 0; i < uv.length; i++) uv[i] = i < n * 2 ? r.uv[i] / 65535 : -1;
+        bufs.push(this.buf(A, uv, 2, 2, gl.FLOAT));
+      } else {
+        bufs.push(this.buf(A, r.col, 1, 4, gl.UNSIGNED_BYTE, true));
+        bufs.push(this.buf(gl.ELEMENT_ARRAY_BUFFER, r.idx));
+      }
+      gl.bindVertexArray(null);
+      return { mesh: { vao, bufs, texture, n: r.D.n, groups: r.D.groups } };
+    }
+
+    freeMesh(m) {
+      const gl = this.gl;
+      m.bufs.forEach(b => gl.deleteBuffer(b));
+      gl.deleteVertexArray(m.vao);
+      if (m.texture) gl.deleteTexture(m.texture);
+    }
+
+    setSlot(k, s) {
+      const gl = this.gl;
+      if (this.slots[k]) gl.deleteTexture(this.slots[k].tex);
+      this.slots[k] = null;
+      if (s) {
+        if (s.h > gl.getParameter(gl.MAX_TEXTURE_SIZE)) throw new Error('這台裝置的顯示晶片放不下這個版本，請改用標準版。');
+        this.slots[k] = { tex: this.dataTex(s.X, 2048, s.h), n: s.n, ref: s.D.ref };
+      }
+      this.worker.postMessage({ cmd: 'use', slot: k, P: s ? s.P : null }, s ? [s.P.buffer] : []);
+      this.gen++;
+      this.busy = false;
+      this.last = null;
+      if (!this.slots[0] && !this.slots[1]) this.ready = 0;
+      this.dirty = true;
+    }
+
+    /** 換主體。layers：[{type:'splat'|'mesh', file}] */
+    async show(layers) {
+      const t = ++this.token, L = await Promise.all(layers.map(l => this.layer(l)));
+      if (t !== this.token || this.dead) { L.forEach(l => l.mesh && this.freeMesh(l.mesh)); return false; }
+      this.main.forEach(m => this.freeMesh(m));
+      this.main = L.filter(l => l.mesh).map(l => l.mesh);
+      const s = L.find(l => l.splat);
+      this.setSlot(0, s ? s.splat : null);
+      return true;
+    }
+
+    /** 放一台車進來。box：[x0,y0,z0,x1,y1,z1]，pose：[x,y,z,角度] */
+    async placeCar(layers, box, pose) {
+      this.carToken = (this.carToken || 0) + 1;
+      const t = this.carToken, L = await Promise.all(layers.map(l => this.layer(l)));
+      if (t !== this.carToken || this.dead) { L.forEach(l => l.mesh && this.freeMesh(l.mesh)); return false; }
+      this.dropCar();
+      const s = L.find(l => l.splat);
+      this.setSlot(1, s ? s.splat : null);
+      this.car = { pose: [...pose], box, meshes: L.filter(l => l.mesh).map(l => l.mesh) };
+      this.touch();
+      return true;
+    }
+
+    dropCar() {
+      if (!this.car) return;
+      this.car.meshes.forEach(m => this.freeMesh(m));
+      this.car = null;
+      this.stick = [0, 0];
+      this.setFollow(false);
+      this.setSlot(1, null);
+    }
+
+    touch() { this.dirty = true; this.last = null; }
+
+    destroy() {
+      this.dead = true;
+      removeEventListener('keydown', this.keyDown);
+      removeEventListener('keyup', this.keyUp);
+      removeEventListener('blur', this.keyOff);
+      cancelAnimationFrame(this.raf);
+      this.worker.terminate();
+      this.main.concat(this.car ? this.car.meshes : []).forEach(m => this.freeMesh(m));
+      this.slots.forEach(s => s && this.gl.deleteTexture(s.tex));
+      const x = this.gl.getExtension('WEBGL_lose_context');
+      if (x) x.loseContext();
+      this.cv.remove();
+      this.ov.remove();
+    }
+
+    // ---------- 鏡頭 ----------
+    cam() {
+      const { az, el, dist, tg } = this.pos, ce = Math.cos(el), se = Math.sin(el), ca = Math.cos(az), sa = Math.sin(az);
+      const e = [tg[0] + dist * ce * ca, tg[1] + dist * ce * sa, tg[2] + dist * se], z = [-ce * ca, -ce * sa, -se], x = [-sa, ca, 0];
+      return { e, x, y: [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]], z };
+    }
+
+    /** 平滑移到 [方位角, 仰角, 距離, [x,y,z]] */
+    go(v, now) {
+      this.spin = false;
+      this.setFollow(false);
+      const p = this.pos, d = ((v[0] - p.az + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+      const fit = !this.inside && this.cv.clientHeight > this.cv.clientWidth ? 1.12 : 1;
+      const b = { az: p.az + d, el: v[1], dist: v[2] * fit, tg: [...v[3]] };
+      if (now) { this.pos = b; this.anim = null; this.keep(); } else this.anim = { t: performance.now(), a: { ...p, tg: [...p.tg] }, b };
+      this.dirty = true;
+    }
+
+    // ---------- 開車 ----------
+    setFollow(on) {
+      if (on && !this.car) return;
+      if (on) {
+        this.stop();
+        this.follow = { az: 0, el: .5, dist: (this.car.box[3] - this.car.box[0]) * 1.7 + 1.2 };
+      } else { this.follow = null; this.keys.clear(); }
+      this.dirty = true;
+      if (this.o.onFollow) this.o.onFollow(!!this.follow);
+    }
+
+    drive(dt) {
+      const K = this.keys, on = (...k) => k.some(x => K.has(x)) ? 1 : 0;
+      const f = clamp(this.stick[0] + on('arrowup', 'w') - on('arrowdown', 's'), -1, 1), t = clamp(this.stick[1] + on('arrowright', 'd') - on('arrowleft', 'a'), -1, 1);
+      if (!f && !t) return;
+      const p = this.car.pose, A = this.area;
+      p[3] -= t * 1.1 * dt;                            // 每秒最多轉 63 度
+      p[3] = Math.atan2(Math.sin(p[3]), Math.cos(p[3]));
+      p[0] += Math.cos(p[3]) * f * 1.2 * dt;           // 每秒最多 1.2 公尺
+      p[1] += Math.sin(p[3]) * f * 1.2 * dt;
+      if (A) { p[0] = clamp(p[0], A[0], A[2]); p[1] = clamp(p[1], A[1], A[3]); }
+      this.touch();
+      if (this.o.onCar) this.o.onCar();
+    }
+
+    /** 鏡頭跟在車後面；室內時不會退到牆外，太近就抬高 */
+    chase(dt) {
+      const c = this.car, F = this.follow, p = this.pos, a = c.pose[3] + Math.PI + F.az, B = this.inside, near = Math.cos(F.el) * F.dist;
+      const at = [c.pose[0], c.pose[1], c.pose[2] + c.box[5] * .6], e = [at[0] + Math.cos(a) * near, at[1] + Math.sin(a) * near, at[2] + Math.sin(F.el) * F.dist];
+      if (B) {
+        const q = [clamp(e[0], B[0], B[3]), clamp(e[1], B[1], B[4])];
+        e[2] = clamp(e[2] + Math.hypot(e[0] - q[0], e[1] - q[1]) * .5, B[2], B[5]);
+        e[0] = q[0];
+        e[1] = q[1];
+      }
+      const now = this.cam().e, k = 1 - Math.exp(-dt * 5), mix = (u, v) => u + (v - u) * k;
+      const E = now.map((v, i) => mix(v, e[i])), T = p.tg.map((v, i) => mix(v, at[i])), d = E.map((v, i) => v - T[i]), n = Math.max(.3, Math.hypot(...d));
+      if (Math.hypot(...E.map((v, i) => v - now[i]), ...T.map((v, i) => v - p.tg[i])) < 1e-4) return;
+      p.tg = T;
+      p.dist = n;
+      p.az = Math.atan2(d[1], d[0]);
+      p.el = Math.asin(clamp(d[2] / n, -1, 1));
+      this.dirty = true;
+    }
+
+    focal(w, h) { return Math.min(w, h * 1.5) * (this.inside ? .72 : 1.15); }   // 室內用比較廣的鏡頭
+
+    /** 室內：站在原地轉頭 */
+    look(da, de) {
+      const p = this.pos, { e } = this.cam();
+      p.az += da;
+      p.el = clamp(p.el + de, -1.2, 1.2);
+      const { z } = this.cam();
+      p.tg = e.map((v, i) => v + z[i] * p.dist);
+      this.keep();
+    }
+
+    /** 室內：往前、往右走幾公尺，高度不變 */
+    step(ahead, right) {
+      const p = this.pos, c = Math.cos(p.az), s = Math.sin(p.az);
+      p.tg[0] += -c * ahead - s * right;
+      p.tg[1] += -s * ahead + c * right;
+      this.keep();
+    }
+
+    ground(px, py, height) {       // 畫面上的點 → 地面座標
+      const w = this.cv.clientWidth, h = this.cv.clientHeight, f = this.focal(w, h), { e, x, y, z } = this.cam();
+      const a = (px - w / 2) / f, b = (py - h / 2) / f, d = [0, 1, 2].map(i => z[i] + a * x[i] + b * y[i]), k = (height - e[2]) / d[2];
+      return k > 0 && k < 200 ? [e[0] + k * d[0], e[1] + k * d[1]] : null;
+    }
+
+    onCar(q, pad) {
+      if (!q || !this.car) return false;
+      const { pose: p, box: b } = this.car, c = Math.cos(p[3]), s = Math.sin(p[3]), dx = q[0] - p[0], dy = q[1] - p[1];
+      const x = c * dx + s * dy, y = -s * dx + c * dy;
+      return x > b[0] - pad && x < b[3] + pad && y > b[1] - pad && y < b[4] + pad;
+    }
+
+    zoomCar(k) { this.follow.dist = clamp(this.follow.dist * k, 1.2, 9); }
+
+    pan(dx, dy) {
+      const { x, y } = this.cam(), k = (this.inside ? 3 : this.pos.dist) / this.focal(this.cv.clientWidth, this.cv.clientHeight);
+      this.pos.tg = this.pos.tg.map((v, i) => v - (x[i] * dx + y[i] * dy) * k);
+      this.keep();
+    }
+
+    keep() {
+      const L = this.limit, p = this.pos;
+      this.dirty = true;
+      if (this.inside) {             // 人碰到牆就停住
+        const { e } = this.cam();
+        p.tg = p.tg.map((v, i) => v + clamp(e[i], this.inside[i], this.inside[i + 3]) - e[i]);
+        return;
+      }
+      p.dist = clamp(p.dist, L.near, L.far);
+      p.el = clamp(p.el, -.25, 1.55);
+      if (L.box) p.tg = p.tg.map((v, i) => clamp(v, L.box[i], L.box[i + 3]));
+    }
+
+    stop() { if (this.spin) { this.spin = false; if (this.o.onSpin) this.o.onSpin(false); } this.anim = null; }
+
+    controls() {
+      const c = this.cv, pt = new Map();
+      let pd = 0, drag = null;
+      const at = e => { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+      c.addEventListener('contextmenu', e => e.preventDefault());
+      c.addEventListener('pointerdown', e => {
+        try { c.setPointerCapture(e.pointerId); } catch (_) { /* 模擬事件沒有指標可抓 */ }
+        pt.set(e.pointerId, at(e));
+        this.stop();
+        pd = 0;
+        drag = null;
+        if (this.car && pt.size === 1 && e.button === 0 && !e.shiftKey) {
+          const h = this.car.pose[2] + this.car.box[5] * .5, g = this.ground(...at(e), h);
+          if (this.onCar(g, .12)) drag = { h, off: [this.car.pose[0] - g[0], this.car.pose[1] - g[1]] };
+        }
+      });
+      c.addEventListener('pointermove', e => {
+        const o = pt.get(e.pointerId), n = at(e);
+        if (!o) {
+          if (this.car && e.pointerType === 'mouse') c.style.cursor = this.onCar(this.ground(...n, this.car.pose[2] + this.car.box[5] * .5), .12) ? 'move' : '';
+          return;
+        }
+        pt.set(e.pointerId, n);
+        const dx = n[0] - o[0], dy = n[1] - o[1];
+        if (pt.size === 2) {
+          const [a, b] = [...pt.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+          if (pd && this.follow) this.zoomCar(pd / d);
+          else if (pd && this.inside) this.step(Math.log(d / pd) * 4, 0);
+          else if (pd) this.pos.dist *= pd / d;
+          pd = d;
+          drag = null;
+          if (!this.follow) this.pan(dx * .5, dy * .5);
+        } else if (drag) {
+          const g = this.ground(...n, drag.h);
+          if (g) { this.car.pose[0] = g[0] + drag.off[0]; this.car.pose[1] = g[1] + drag.off[1]; this.touch(); if (this.o.onCar) this.o.onCar(); }
+        } else if (this.follow) { this.follow.az -= dx * .006; this.follow.el = clamp(this.follow.el + dy * .005, .08, 1.35); }
+        else if (e.buttons & 6 || e.shiftKey) this.pan(dx, dy);
+        else if (this.inside) this.look(dx * .0045, -dy * .004);
+        else { this.pos.az -= dx * .006; this.pos.el += dy * .005; this.keep(); }
+      });
+      for (const t of ['pointerup', 'pointercancel']) c.addEventListener(t, e => { pt.delete(e.pointerId); pd = 0; drag = null; });
+      c.addEventListener('wheel', e => {
+        e.preventDefault();
+        this.stop();
+        const roll = clamp(e.deltaY * (e.deltaMode ? 30 : 1), -240, 240);
+        if (this.follow) return this.zoomCar(Math.exp(roll * .0011));
+        if (this.inside) return this.step(-roll * .005, 0);
+        this.pos.dist *= Math.exp(roll * .0011);
+        this.keep();
+      }, { passive: false });
+      // 跟車時用鍵盤開車，不必先點畫面
+      const DRIVE = ['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'w', 'a', 's', 'd'];
+      this.keyDown = e => {
+        const k = e.key.toLowerCase();
+        if (!this.follow || e.ctrlKey || e.metaKey || e.altKey || !DRIVE.includes(k) || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+        e.preventDefault();
+        this.keys.add(k);
+      };
+      this.keyUp = e => this.keys.delete(e.key.toLowerCase());
+      this.keyOff = () => this.keys.clear();
+      addEventListener('keydown', this.keyDown);
+      addEventListener('keyup', this.keyUp);
+      addEventListener('blur', this.keyOff);
+      c.addEventListener('keydown', e => {
+        if (this.follow) return;
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        const k = e.key.toLowerCase(), p = this.pos, s = Math.max(.1, p.dist * .05), f = [-Math.cos(p.az), -Math.sin(p.az)];
+        const mv = (a, b) => { p.tg[0] += (f[0] * a - f[1] * b) * s; p.tg[1] += (f[1] * a + f[0] * b) * s; };
+        const act = this.inside ? {
+          arrowleft: () => this.look(.08, 0), arrowright: () => this.look(-.08, 0), arrowup: () => this.look(0, -.06), arrowdown: () => this.look(0, .06),
+          '+': () => this.step(.4, 0), '=': () => this.step(.4, 0), '-': () => this.step(-.4, 0),
+          w: () => this.step(.25, 0), s: () => this.step(-.25, 0), a: () => this.step(0, -.25), d: () => this.step(0, .25), q: () => p.tg[2] -= .12, e: () => p.tg[2] += .12
+        } : {
+          arrowleft: () => p.az -= .08, arrowright: () => p.az += .08, arrowup: () => p.el += .06, arrowdown: () => p.el -= .06,
+          '+': () => p.dist *= .9, '=': () => p.dist *= .9, '-': () => p.dist *= 1.11,
+          w: () => mv(1, 0), s: () => mv(-1, 0), a: () => mv(0, 1), d: () => mv(0, -1), q: () => p.tg[2] -= s, e: () => p.tg[2] += s
+        }[k];
+        if (!act) return;
+        e.preventDefault();
+        this.stop();
+        act();
+        this.keep();
+      });
+    }
+
+    // ---------- 畫面 ----------
+    frame(ts) {
+      if (this.dead) return;
+      this.raf = requestAnimationFrame(t => this.frame(t));
+      const dt = Math.min(.05, (ts - (this.ts || ts)) / 1e3), gap = ts - (this.ts || ts), p = this.pos;
+      this.ts = ts;
+      if (this.car) this.drive(Math.min(.12, gap / 1e3));
+      if (this.follow) this.chase(Math.min(.12, gap / 1e3));
+      else if (this.anim) {
+        const k = Math.min(1, (ts - this.anim.t) / 900), s = k * k * (3 - 2 * k), { a, b } = this.anim, mix = (u, v) => u + (v - u) * s;
+        this.pos = { az: mix(a.az, b.az), el: mix(a.el, b.el), dist: mix(a.dist, b.dist), tg: a.tg.map((v, i) => mix(v, b.tg[i])) };
+        this.dirty = true;
+        if (this.inside) this.keep();
+        if (k === 1) this.anim = null;
+      } else if (this.walk) this.step(this.walk * 1.8 * dt, 0);
+      else if (this.spin && this.inside) {
+        this.look(.1 * dt, 0);
+      } else if (this.spin) {
+        const R = this.spinRange;
+        if (R) {                     // 在指定角度內來回
+          const q = Math.atan2(Math.sin(p.az), Math.cos(p.az));
+          this.dir = this.dir || 1;
+          if (q >= R[1]) this.dir = -1;
+          if (q <= R[0]) this.dir = 1;
+          const edge = Math.min(R[1] - q, q - R[0]);
+          p.az = q + this.dir * (edge < -.02 ? .9 : Math.max(.05, .24 * Math.min(1, (edge + .02) / .35))) * dt;
+        } else p.az += .12 * dt;
+        this.dirty = true;
+      }
+      // 慢的電腦：動的時候降解析度，停下來再補清楚
+      if (this.dirty && this.moving) {
+        this.avg = (this.avg || 16) * .9 + Math.min(gap, 200) * .1;
+        const low = clamp(560 / (this.cv.clientWidth * Math.min(devicePixelRatio || 1, 2)), .6, 1);
+        if (this.avg > 42 && this.scale > low) { this.scale = Math.max(low, this.scale * .8); this.avg = 28; }
+        else if (this.avg < 19 && this.scale < 1) { this.scale = Math.min(1, this.scale * 1.15); this.avg = 26; }
+      }
+      if (this.dirty) { this.moving = true; this.idle = ts; }
+      else if (this.moving && ts - this.idle > 220) { this.moving = false; if (this.scale < 1) this.dirty = true; }
+      const cw = this.cv.clientWidth, ch = this.cv.clientHeight;
+      if (!cw || !ch) return;
+      const dpr = Math.min(devicePixelRatio || 1, cw < 700 ? 1.5 : 2), r = dpr * (this.moving ? this.scale : 1);
+      const w = Math.round(cw * r), h = Math.round(ch * r), ow = Math.round(cw * dpr), oh = Math.round(ch * dpr);
+      if (this.cv.width !== w || this.cv.height !== h) { this.cv.width = w; this.cv.height = h; this.dirty = true; }
+      if (this.ov.width !== ow || this.ov.height !== oh) { this.ov.width = ow; this.ov.height = oh; this.dirty = true; }
+      if (!this.dirty) return;
+      this.dirty = false;
+      this.sortIfNeeded();
+      this.draw(w, h);
+      this.overlay(ow, oh, dpr);
+      this.frames = (this.frames || 0) + 1;
+    }
+
+    sortIfNeeded() {
+      if (this.busy || !(this.slots[0] || this.slots[1])) return;
+      const { e, z } = this.cam(), L = this.last, far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+      if (L && far(L.z, z) < .01 && far(L.e, e) < .02 + .01 * this.pos.dist) return;
+      this.last = { e, z };
+      this.busy = true;
+      this.worker.postMessage({ cmd: 'sort', d: z, e, pose: this.car && this.car.pose, use: [true, !!this.car], g: this.gen });
+    }
+
+    draw(w, h) {
+      const gl = this.gl, { e, x, y, z } = this.cam(), f = this.focal(w, h), clip = this.clip === null ? 1e6 : this.clip;
+      const V = new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, e), -dot(y, e), -dot(z, e), 1]);
+      gl.viewport(0, 0, w, h);
+      gl.depthMask(true);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      const use = P => {
+        gl.useProgram(P.p);
+        gl.uniformMatrix4fv(P.u.V, false, V);
+        gl.uniform2f(P.u.F, f, f);
+        gl.uniform2f(P.u.S, w, h);
+        gl.uniform1f(P.u.clipZ, clip);
+        if (P.u.clipR) gl.uniform4fv(P.u.clipR, this.clip !== null && this.clipXY || [-1e6, -1e6, 1e6, 1e6]);
+        return P.u;
+      };
+      let u = use(this.PM);
+      gl.uniform3fv(u.eye, e);
+      gl.uniform1i(u.X, 0);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.white);
+      const pass = (meshes, pose, clear) => meshes.forEach(m => {
+        gl.uniform4fv(u.O, pose);
+        gl.bindVertexArray(m.vao);
+        if (!m.groups) {
+          if (clear) return;
+          gl.uniform1f(u.mode, 2);
+          gl.bindTexture(gl.TEXTURE_2D, m.texture);
+          gl.drawArrays(gl.TRIANGLES, 0, m.n);
+          return;
+        }
+        gl.uniform1f(u.mode, 1);
+        m.groups.forEach(g => {
+          if (g.alpha < 1 !== clear) return;
+          gl.uniform1f(u.alpha, g.alpha);
+          gl.drawElements(gl.TRIANGLES, g.count, gl.UNSIGNED_INT, g.start * 4);
+        });
+      });
+      const zero = [0, 0, 0, 0];
+      pass(this.main, zero, false);
+      const sb = this.car && this.main.length ? this.car.box : this.shadow;
+      if (sb && e[2] > .02) {        // 腳下的影子
+        const s = this.car && this.main.length ? this.car.pose : zero, q = .3, g = .012;
+        gl.uniform1f(u.mode, 3);
+        gl.uniform4f(u.O, s[0], s[1], s[2], s[3]);
+        gl.bindVertexArray(this.quad);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.quadP);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([sb[0] - q, sb[1] - q, g, sb[3] + q, sb[1] - q, g, sb[3] + q, sb[4] + q, g, sb[0] - q, sb[4] + q, g]), gl.DYNAMIC_DRAW);
+        gl.depthMask(false);
+        gl.drawArrays(gl.TRIANGLE_FAN, 0, 4);
+        gl.depthMask(true);
+      }
+      if (this.car) pass(this.car.meshes, this.car.pose, false);
+      if (this.ready) {
+        u = use(this.PS);
+        gl.uniform1i(u.T0, 0);
+        gl.uniform1i(u.T1, 1);
+        [0, 1].forEach(k => { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(gl.TEXTURE_2D, this.slots[k] ? this.slots[k].tex : this.blank); });
+        gl.uniform4fv(u.O, this.car ? this.car.pose : zero);
+        const pc = new Float32Array(128), pk = new Float32Array(64).fill(1), R = this.recolor, ref = this.slots[0] && this.slots[0].ref;
+        if (R && ref) for (const [id, c] of Object.entries(this.colors)) { pc.set([...c, 1], id * 4); pk.set([R.kind[id], ref[id]], id * 2); }
+        gl.uniform4fv(u.PC, pc);
+        gl.uniform2fv(u.PK, pk);
+        gl.depthMask(false);
+        gl.bindVertexArray(this.vaoS);
+        gl.drawArraysInstanced(gl.TRIANGLE_FAN, 0, 4, this.ready);
+        gl.activeTexture(gl.TEXTURE0);
+      }
+      u = use(this.PM);              // 玻璃、屋面最後畫
+      gl.uniform3fv(u.eye, e);
+      gl.bindTexture(gl.TEXTURE_2D, this.white);   // 0 號還綁著整數貼圖，不換掉會畫不出來
+      gl.depthMask(false);
+      pass(this.main, zero, true);
+      gl.depthMask(true);
+      gl.bindVertexArray(null);
+    }
+
+    overlay(w, h, r) {
+      const c = this.ctx, { e, x, y, z } = this.cam(), f = this.focal(w, h);
+      c.clearRect(0, 0, w, h);
+      const P = a => { const d = [a[0] - e[0], a[1] - e[1], a[2] - e[2]], k = dot(d, z); return k > .1 ? [w / 2 + f * dot(d, x) / k, h / 2 + f * dot(d, y) / k] : null; };
+      const line = (a, b, col, wd) => { const m = P(a), n = P(b); if (!m || !n) return null; c.strokeStyle = col; c.lineWidth = wd * r; c.beginPath(); c.moveTo(...m); c.lineTo(...n); c.stroke(); return [m, n]; };
+      const tag = (t, cx, cy, size) => {
+        c.font = `600 ${size * r}px ${FONT}`;
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        const tw = c.measureText(t).width + 16 * r, th = (size + 12) * r;
+        cx = clamp(cx, tw / 2 + 4 * r, w - tw / 2 - 4 * r);
+        c.fillStyle = 'rgba(255,255,255,.95)';
+        c.fillRect(cx - tw / 2, cy - th / 2, tw, th);
+        c.fillStyle = '#1d2126';
+        c.fillText(t, cx, cy);
+      };
+      if (this.car && this.carState) {
+        const { pose: p, box: b } = this.car, cs = Math.cos(p[3]), sn = Math.sin(p[3]), g = p[2] + .02, col = this.carState.hit ? '#c8102e' : '#0b7a4b';
+        const q = [[b[0], b[1]], [b[3], b[1]], [b[3], b[4]], [b[0], b[4]]].map(([a, d]) => [p[0] + cs * a - sn * d, p[1] + sn * a + cs * d, g]);
+        q.forEach((a, i) => line(a, q[(i + 1) % 4], col, 2.5));
+        const m = P([p[0], p[1], p[2] + b[5] + .3]);
+        if (m) tag(this.carState.text, m[0], m[1], 14);
+      }
+      if (this.dims && this.dimBox) {
+        const B = this.dimBox, k = Math.max(B[3] - B[0], B[4] - B[1]) * .055, sy = e[1] > (B[1] + B[4]) / 2 ? 1 : -1, sx = e[0] > (B[0] + B[3]) / 2 ? 1 : -1;
+        const Y = sy > 0 ? B[4] + k : B[1] - k, X = sx > 0 ? B[3] + k : B[0] - k, Y2 = sy > 0 ? B[1] - k : B[4] + k, g = B[2] + .01;
+        for (const [a, b, t] of [[[B[0], Y, g], [B[3], Y, g], this.dims[0]], [[X, B[1], g], [X, B[4], g], this.dims[1]], [[X, Y2, g], [X, Y2, B[5]], this.dims[2]]]) {
+          const s = line(a, b, '#c8102e', 2);
+          if (!s) continue;
+          c.fillStyle = '#c8102e';
+          s.forEach(q => { c.beginPath(); c.arc(q[0], q[1], 4 * r, 0, 7); c.fill(); });
+          tag(t, (s[0][0] + s[1][0]) / 2, (s[0][1] + s[1][1]) / 2, 15);
+        }
+      }
+      if (this.labels) this.drawLabels(P, w, h, r);
+    }
+
+    drawLabels(P, w, h, r) {
+      const c = this.ctx, small = w / r < 640, H = (small ? 26 : 44) * r, top = 64 * r + H / 2, bot = h - (small ? 66 : 74) * r - H / 2;
+      const nf = `600 ${(small ? 12.5 : 14.5) * r}px ${FONT}`, df = `${12 * r}px ${FONT}`;
+      const L = this.labels.map(t => ({ t, p: P(t.at) })).filter(q => q.p && q.p[0] > 0 && q.p[0] < w && q.p[1] > 0 && q.p[1] < h).sort((a, b) => a.p[0] - b.p[0]);
+      c.textBaseline = 'middle';
+      c.textAlign = 'left';
+      const mid = Math.ceil(L.length / 2);
+      [L.slice(0, mid), L.slice(mid)].forEach((S, side) => {
+        S.sort((a, b) => a.p[1] - b.p[1]);
+        const gap = Math.min(H + 9 * r, (bot - top) / Math.max(1, S.length - 1));
+        const Y = S.map(q => clamp(q.p[1], top, bot));
+        for (let i = 1; i < Y.length; i++) Y[i] = Math.max(Y[i], Y[i - 1] + gap);
+        for (let i = Y.length - 1, lim = bot; i >= 0; i--) { Y[i] = Math.min(Y[i], lim); lim = Y[i] - gap; }
+        S.forEach((q, i) => {
+          c.font = nf;
+          let tw = c.measureText(q.t.name).width;
+          c.font = df;
+          if (!small && q.t.note) tw = Math.max(tw, c.measureText(q.t.note).width);
+          tw += 18 * r;
+          const bx = side ? w - 12 * r - tw : 12 * r, by = Y[i], ax = side ? bx : bx + tw;
+          c.strokeStyle = '#1d2126';
+          c.lineWidth = 1.5 * r;
+          c.beginPath();
+          c.moveTo(ax, by);
+          c.lineTo(ax + (side ? -14 : 14) * r, by);
+          c.lineTo(...q.p);
+          c.stroke();
+          c.beginPath();
+          c.arc(q.p[0], q.p[1], 5 * r, 0, 7);
+          c.fillStyle = '#c8102e';
+          c.fill();
+          c.strokeStyle = '#fff';
+          c.stroke();
+          c.fillStyle = 'rgba(255,255,255,.95)';
+          c.fillRect(bx, by - H / 2, tw, H);
+          c.fillStyle = '#1d2126';
+          c.font = nf;
+          const two = !small && q.t.note;
+          c.fillText(q.t.name, bx + 9 * r, two ? by - 9 * r : by);
+          if (two) { c.fillStyle = '#5d6670'; c.font = df; c.fillText(q.t.note, bx + 9 * r, by + 11 * r); }
+        });
+      });
+    }
+
+    /** 目前畫面存成 JPEG（給縮圖用） */
+    snapshot(width, height) {
+      this.draw(this.cv.width, this.cv.height);
+      const k = document.createElement('canvas'), s = Math.max(width / this.cv.width, height / this.cv.height), g = k.getContext('2d');
+      k.width = width;
+      k.height = height;
+      g.fillStyle = '#e6e9ec';
+      g.fillRect(0, 0, width, height);
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(this.cv, (width - this.cv.width * s) / 2, (height - this.cv.height * s) / 2, this.cv.width * s, this.cv.height * s);
+      return k.toDataURL('image/jpeg', .88);
+    }
+  };
+})();
