@@ -127,7 +127,7 @@
     }
     if (stage.requestFullscreen) up.append(h('button', { class: 'btn r', type: 'button', onclick: () => document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen() }, '全螢幕'));
 
-    // 室內場域只掃到裡面，從外面看邊界會糊，所以人只能在裡面走；乾淨的模型（outside）可以從外面看
+    // 室內場域只掃到裡面，從外面看邊界會糊，所以人只能在裡面走，但看得到窗外的景色；乾淨的模型（outside）可以從外面看
     let setMode = () => {};
     async function load(id) {
       const ver = V.versions.find(x => x.id === id) || first;
@@ -155,7 +155,7 @@
       // 下方：視角與開關
       const views = V.views.map(w => { const b = h('button', { class: 'btn', type: 'button', onclick: () => { if (spin) press(spin, false); if (roof && w.roof !== undefined) setRoof(w.roof); v.go([w.az, w.el, w.dist, w.target]); } }, w.name); down.append(b); return { w, b }; });
       let roof = null;
-      const setRoof = s => { press(roof, s); v.clip = v.inside ? (V.clip_xy ? 1e6 : null) : s ? null : V.clip_z; v.dirty = true; };
+      const setRoof = s => { press(roof, s); v.clip = v.inside || s ? null : V.clip_z; v.dirty = true; };
       if (V.clip_z) { roof = toggle(V.clip_xy ? '屋頂和外圍' : '屋頂', false, setRoof); down.append(roof); v.clip = V.clip_z; v.clipXY = V.clip_xy || null; }
       const dims = toggle('尺寸', false, s => { const d = A.dimensions_m; v.dims = s ? ['長 ' + cm(d.length), '寬 ' + cm(d.width), '高 ' + cm(d.height)] : null; v.dirty = true; });
       down.append(dims);

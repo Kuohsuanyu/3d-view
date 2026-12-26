@@ -54,10 +54,13 @@ function splat(u) {
     const m0 = (1 - 2 * (y * y + z * z)) * a, m1 = 2 * (x * y - w * z) * c, m2 = 2 * (x * z + w * y) * d,
       m3 = 2 * (x * y + w * z) * a, m4 = (1 - 2 * (x * x + z * z)) * c, m5 = 2 * (y * z - w * x) * d,
       m6 = 2 * (x * z - w * y) * a, m7 = 2 * (y * z + w * x) * c, m8 = (1 - 2 * (x * x + y * y)) * d;
-    X[o + 4] = half(1e4 * (m0 * m0 + m1 * m1 + m2 * m2)) | half(1e4 * (m0 * m3 + m1 * m4 + m2 * m5)) << 16;
-    X[o + 5] = half(1e4 * (m0 * m6 + m1 * m7 + m2 * m8)) | half(1e4 * (m3 * m3 + m4 * m4 + m5 * m5)) << 16;
-    X[o + 6] = half(1e4 * (m3 * m6 + m4 * m7 + m5 * m8)) | half(1e4 * (m6 * m6 + m7 * m7 + m8 * m8)) << 16;
-    X[o + 7] = b[p0 + i];
+    // 遠景的點很大，超過半精度能存的範圍：先縮小 4^k 倍，倍數記在編號後面，畫的時候再放大
+    let v = Math.max(m0 * m0 + m1 * m1 + m2 * m2, m3 * m3 + m4 * m4 + m5 * m5, m6 * m6 + m7 * m7 + m8 * m8), k4 = 0, g = 1e4;
+    while (v > 6) { v /= 4; g /= 4; k4++; }
+    X[o + 4] = half(g * (m0 * m0 + m1 * m1 + m2 * m2)) | half(g * (m0 * m3 + m1 * m4 + m2 * m5)) << 16;
+    X[o + 5] = half(g * (m0 * m6 + m1 * m7 + m2 * m8)) | half(g * (m3 * m3 + m4 * m4 + m5 * m5)) << 16;
+    X[o + 6] = half(g * (m3 * m6 + m4 * m7 + m5 * m8)) | half(g * (m6 * m6 + m7 * m7 + m8 * m8)) << 16;
+    X[o + 7] = b[p0 + i] | k4 << 8;
   }
   return { D, P, X, n, h };
 }

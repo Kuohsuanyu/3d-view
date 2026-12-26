@@ -17,7 +17,7 @@ void main(){
   uvec4 A,B;if(car){A=texelFetch(T1,a,0);B=texelFetch(T1,a+ivec2(1,0),0);}else{A=texelFetch(T0,a,0);B=texelFetch(T0,a+ivec2(1,0),0);}
   vec3 p=uintBitsToFloat(A.xyz);gl_Position=vec4(0,0,2,1);if(!car&&(p.z>clipZ||p.x<clipR.x||p.y<clipR.y||p.x>clipR.z||p.y>clipR.w))return;
   vec2 u=unpackHalf2x16(B.x),v=unpackHalf2x16(B.y),w=unpackHalf2x16(B.z);
-  mat3 C=mat3(u.x,u.y,v.x,u.y,v.y,w.x,v.x,w.x,w.y)/1e4;mat3 R=mat3(V);
+  mat3 C=mat3(u.x,u.y,v.x,u.y,v.y,w.x,v.x,w.x,w.y)/1e4*exp2(2.*float(B.w>>8));mat3 R=mat3(V);
   if(car){float cs=cos(O.w),sn=sin(O.w);mat3 Q=mat3(cs,sn,0,-sn,cs,0,0,0,1);p=Q*p+O.xyz;R=R*Q;}
   vec4 c=V*vec4(p,1.);float z=c.z;if(z<.08)return;
   mat3 J=mat3(F.x/z,0,0,0,F.y/z,0,-F.x*c.x/(z*z),-F.y*c.y/(z*z),0);mat3 M=J*R;mat3 K=M*C*transpose(M);
@@ -224,6 +224,16 @@ void main(){
       });
     }
 
+    /** 場域分成近處和遠景兩個檔，接成一份一起排序 */
+    join(L) {
+      const S = L.filter(l => l.splat).map(l => l.splat);
+      if (S.length < 2) return S[0] || null;
+      const n = S.reduce((a, s) => a + s.n, 0), h = Math.ceil(n / 1024), X = new Uint32Array(8192 * h), P = new Float32Array(3 * n);
+      let at = 0;
+      for (const s of S) { X.set(s.X.subarray(0, 8 * s.n), 8 * at); P.set(s.P, 3 * at); at += s.n; }
+      return { D: S[0].D, X, P, n, h };
+    }
+
     async layer(l) {
       if (l.type === 'splat') return { splat: await this.ask('splat', l.file) };
       const r = await this.ask('mesh', l.file), gl = this.gl, A = gl.ARRAY_BUFFER, vao = gl.createVertexArray();
@@ -272,8 +282,7 @@ void main(){
       if (t !== this.token || this.dead) { L.forEach(l => l.mesh && this.freeMesh(l.mesh)); return false; }
       this.main.forEach(m => this.freeMesh(m));
       this.main = L.filter(l => l.mesh).map(l => l.mesh);
-      const s = L.find(l => l.splat);
-      this.setSlot(0, s ? s.splat : null);
+      this.setSlot(0, this.join(L));
       return true;
     }
 
@@ -283,8 +292,7 @@ void main(){
       const t = this.carToken, L = await Promise.all(layers.map(l => this.layer(l)));
       if (t !== this.carToken || this.dead) { L.forEach(l => l.mesh && this.freeMesh(l.mesh)); return false; }
       this.dropCar();
-      const s = L.find(l => l.splat);
-      this.setSlot(1, s ? s.splat : null);
+      this.setSlot(1, this.join(L));
       this.car = { pose: [...pose], box, meshes: L.filter(l => l.mesh).map(l => l.mesh) };
       this.touch();
       return true;
