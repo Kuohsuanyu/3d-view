@@ -139,12 +139,13 @@
     const toggle = (t, on, f) => { const b = h('button', { class: 'btn', type: 'button', 'aria-pressed': String(on), onclick: () => { const s = b.getAttribute('aria-pressed') !== 'true'; press(b, s); f(s); } }, t); return b; };
     let paint = null, paintBtn = null;
     if (v && V.recolor) {
-      paint = paintPanel(v, V.recolor);
+      paint = paintPanel(v, V.recolor, A.id);
       paint.hidden = true;
       stage.append(paint);
       paintBtn = toggle('換色', false, s => { paint.hidden = !s; stage.classList.toggle('painting', s); });
       up.append(paintBtn);
     }
+    if (V.game) fetch('../3d-race/index.html', { method: 'HEAD' }).then(r => { if (r.ok && my === route) up.insertBefore(h('a', { class: 'btn', href: '../3d-race/' }, '開去賽車'), paintBtn ? paintBtn.nextSibling : null); }).catch(() => { /* 沒有放遊戲就不顯示 */ });
     if (stage.requestFullscreen) up.append(h('button', { class: 'btn r full', type: 'button', 'aria-label': '全螢幕', onclick: () => document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen() }, h('span', {}, '全螢幕')));
 
     /** 量按鈕和面板佔多少，主體移到剩下的空位；轉方向、換尺寸、開關面板時都會重算 */
@@ -453,7 +454,7 @@
 
   /** 換色面板：先選部位，再點顏色或圖案。「進階配色」的每個零件收在部位選單的下半部。
       小螢幕只有兩排：上排是分頁和部位，下排是目前分頁的選項 */
-  function paintPanel(v, R) {
+  function paintPanel(v, R, id) {
     const now = {}, CH = ['', ...SWATCH];                 // now：零件編號 → '#顏色' 或圖案代號
     const every = [...new Set(R.groups.flatMap(g => g.parts))];
     const spots = [{ name: '整台漆面', parts: every }, ...R.groups, ...(R.more || [])], head = 1 + R.groups.length;
@@ -464,6 +465,7 @@
         if (c) { now[i] = c; v.colors[i] = P ? { mode: P[1], set: P.slice(2).map(rgb) } : { mode: 1, set: [rgb(c)] }; } else { delete now[i]; delete v.colors[i]; }
       });
       v.dirty = true;
+      try { localStorage.setItem('ivw-paint-' + id, JSON.stringify(now)); } catch (e) { /* 不能存就只在這頁有效 */ }       // 賽車遊戲會用這套塗裝
       sync();
     };
     const tint = CH.map(c => h('button', { class: 'sw', type: 'button', 'aria-label': c || '原色', title: c || '原色', style: c ? 'background:' + c : null, onclick: () => dye(cur.parts, c) }, c ? '' : '原'));
