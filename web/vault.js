@@ -7,7 +7,7 @@
   const hex = u => [...u].map(b => b.toString(16).padStart(2, '0')).join('');
   const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const el = (tag, attrs, ...kids) => { const e = document.createElement(tag); Object.entries(attrs || {}).forEach(([k, v]) => e.setAttribute(k, v)); e.append(...kids); return e; };
-  const Q = '?v=2f858059';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
+  const Q = '?v=a1d253ff';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
   class WrongKey extends Error {}
 
   /** 下載一個檔。20 秒沒有任何資料就重來，最多三次；邊收邊放進同一塊記憶體 */

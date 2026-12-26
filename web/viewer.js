@@ -11,7 +11,23 @@ const Viewer = (() => {
   const SPLAT_VS = `#version 300 es
 precision highp float;precision highp int;precision highp usampler2D;
 uniform usampler2D T0,T1;uniform mat4 V;uniform vec2 F,S;uniform vec4 O,clipR;uniform float clipZ;
-uniform vec4 PC[32];uniform vec2 PK[32];in vec2 q;in uint i;out vec4 vc;out vec2 vp;
+uniform vec4 PC[32];uniform vec3 PQ[96];uniform vec2 PK[32];uniform vec3 G;in vec2 q;in uint i;out vec4 vc;out vec2 vp;
+float hs(vec3 a){a=fract(a*.1031);a+=dot(a,a.yzx+33.33);return fract((a.x+a.y)*a.z);}
+float ns(vec3 a){vec3 k=floor(a),f=fract(a);f=f*f*(3.-2.*f);vec2 e=vec2(0,1);
+  return mix(mix(mix(hs(k),hs(k+e.yxx),f.x),mix(hs(k+e.xyx),hs(k+e.yyx),f.x),f.y),mix(mix(hs(k+e.xxy),hs(k+e.yxy),f.x),mix(hs(k+e.xyy),hs(k+e.yyy),f.x),f.y),f.z);}
+vec3 dye(int id,vec3 p){          // 這個零件在這一點的漆色。圖案跟著車身的立體位置走，管子和曲面都連得起來
+  vec3 A=PC[id].rgb,B=PQ[id*3],C=PQ[id*3+1],D=PQ[id*3+2];int m=int(PC[id].a+.5);
+  if(m<2)return A;
+  if(m==7){float t=clamp((p.x-G.x)/G.y,0.,1.)*2.;return t<1.?mix(A,B,t):mix(B,C,t-1.);}
+  p=p/G.z+40.;
+  if(m==4)return fract((p.x+p.y+p.z)/.11)<.5?A:B;
+  if(m==5){vec3 w=floor(p/.11+.3);return mod(w.x+w.y+w.z,2.)<1.?A:B;}
+  if(m==6)return sin(p.x*62.+7.*ns(p*7.))>.15+.9*ns(p*13.)-.3?B:A;
+  float a,b,d;
+  if(m==3){vec3 g=(floor(p/.036)+.5)*.036;a=.7*ns(g*8.)+.3*ns(g*27.);b=.7*ns(g*9.+17.)+.3*ns(g*29.);d=.7*ns(g*10.+31.)+.3*ns(g*31.);}
+  else{vec3 g=p*9.+.9*ns(p*21.);a=ns(g+3.);b=ns(g*1.15+17.);d=ns(g*1.4+31.);}
+  vec3 o=A;if(a>.54)o=B;if(b>.6)o=C;if(d>.68)o=D;return o;
+}
 void main(){
   bool car=(i&0x80000000u)!=0u;uint k=i&0x7fffffffu;ivec2 a=ivec2(int(k&1023u)*2,int(k>>10));
   uvec4 A,B;if(car){A=texelFetch(T1,a,0);B=texelFetch(T1,a+ivec2(1,0),0);}else{A=texelFetch(T0,a,0);B=texelFetch(T0,a+ivec2(1,0),0);}
@@ -26,11 +42,11 @@ void main(){
   vec2 x=min(sqrt(2.*l1),1024.)*e,y=min(sqrt(2.*l2),1024.)*vec2(e.y,-e.x);
   vc=vec4(A.w&255u,(A.w>>8)&255u,(A.w>>16)&255u,A.w>>24)/255.;
   int id=int(B.w&31u);
-  if(!car&&PC[id].a>0.){          // 換色：保留原本的明暗，只換油漆的部分
+  if(!car&&PC[id].a>0.){vec3 U=dye(id,p);          // 換色：保留原本的明暗，只換油漆的部分
     vec3 g=vc.rgb;float mx=max(g.r,max(g.g,g.b)),mn=min(g.r,min(g.g,g.b)),h;vec3 n;
-    if(PK[id].x<.5||PK[id].x>2.5){float L=(g.r+g.g+g.b)/3.;h=smoothstep(.02,.10,vc.a);n=PC[id].rgb*min(pow(L/PK[id].y,.8),1.+.7*(1.-max(PC[id].r,max(PC[id].g,PC[id].b))));}   // 整個零件上色，只留明暗；邊緣很淡的點不染，才不會暈開
-    else if(PK[id].x<1.5){h=smoothstep(id==1?.03:.10,id==1?.16:.32,(g.r-max(g.g,g.b))/max(g.r,.02));n=PC[id].rgb*min(g.r/PK[id].y,1.5)+max(mn-.22*mx,0.)*.8;}
-    else{float L=(g.r+g.g+g.b)/3.;h=(1.-smoothstep(.38,.62,(mx-mn)/max(mx,.02)))*(1.-smoothstep(.55,.8,L));n=PC[id].rgb*min(pow(clamp(L/PK[id].y,.02,4.),.7),1.+.7*(1.-max(PC[id].r,max(PC[id].g,PC[id].b))));}
+    if(PK[id].x<.5||PK[id].x>2.5){float L=(g.r+g.g+g.b)/3.;h=smoothstep(.02,.10,vc.a);n=U*min(pow(L/PK[id].y,.8),1.+.7*(1.-max(U.r,max(U.g,U.b))));}   // 整個零件上色，只留明暗；邊緣很淡的點不染，才不會暈開
+    else if(PK[id].x<1.5){h=smoothstep(id==1?.03:.10,id==1?.16:.32,(g.r-max(g.g,g.b))/max(g.r,.02));n=U*min(g.r/PK[id].y,1.5)+max(mn-.22*mx,0.)*.8;}
+    else{float L=(g.r+g.g+g.b)/3.;h=(1.-smoothstep(.38,.62,(mx-mn)/max(mx,.02)))*(1.-smoothstep(.55,.8,L));n=U*min(pow(clamp(L/PK[id].y,.02,4.),.7),1.+.7*(1.-max(U.r,max(U.g,U.b))));}
     vc.rgb=mix(g,min(n,1.),h);
   }
   vp=q;vec2 o=vec2(F*c.xy/z)*2./S+(q.x*x+q.y*y)*2./S;
@@ -87,7 +103,7 @@ void main(){
       this.keys = new Set();        // 按住的鍵
       this.follow = null;           // 跟在車後面：{az 偏移, el, dist}
       this.area = null;             // 車子中心可以到的範圍 [x0,y0,x1,y1]
-      this.colors = {};
+      this.colors = {};             // 零件編號 → {mode, set:[顏色…]}，mode 1＝單色，2 以上是圖案（見 dye）
       this.recolor = null;
       this.scale = 1;
       this.gen = 0;
@@ -714,9 +730,12 @@ void main(){
         gl.uniform1i(u.T1, 1);
         [0, 1].forEach(k => { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(gl.TEXTURE_2D, this.slots[k] ? this.slots[k].tex : this.blank); });
         gl.uniform4fv(u.O, this.car ? this.car.pose : zero);
-        const pc = new Float32Array(128), pk = new Float32Array(64).fill(1), R = this.recolor, { ref, lum } = this.slots[0] || {};
-        if (R && ref) for (const [id, c] of Object.entries(this.colors)) { const k = R.kind[id] || 0; pc.set([...c, 1], id * 4); pk.set([k, k === 1 || k === 2 ? ref[id] : lum[id]], id * 2); }
+        const pc = new Float32Array(128), pq = new Float32Array(288), pk = new Float32Array(64).fill(1), R = this.recolor, { ref, lum } = this.slots[0] || {};
+        if (R && ref) for (const [id, c] of Object.entries(this.colors)) { const k = R.kind[id] || 0; pc.set([...c.set[0], c.mode], id * 4); c.set.slice(1).forEach((x, n) => pq.set(x, id * 9 + n * 3)); pk.set([k, k === 1 || k === 2 ? ref[id] : lum[id]], id * 2); }
+        const X = this.dimBox || [-1, 0, 0, 1], len = X[3] - X[0];
         gl.uniform4fv(u.PC, pc);
+        gl.uniform3fv(u.PQ, pq);
+        gl.uniform3f(u.G, X[0], len, Math.max(1, len / 1.5));       // 圖案大小跟著車長放大
         gl.uniform2fv(u.PK, pk);
         gl.depthMask(false);
         gl.bindVertexArray(this.vaoS);

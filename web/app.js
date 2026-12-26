@@ -419,42 +419,80 @@
     window.IVW = { viewer: v, asset: A, load, current: () => current };
   }
 
-  /** 換色面板：平常只列常用部位；「進階配色」列出每一個拆得出來的零件。每一列最後一格可以自己選顏色 */
-  function paintPanel(v, R) {
-    const now = {}, all = [], CH = ['', ...SWATCH];      // now：零件編號 → 顏色
-    const dye = (parts, c) => { parts.forEach(i => { if (c) { now[i] = c; v.colors[i] = [1, 3, 5].map(k => parseInt(c.slice(k, k + 2), 16) / 255); } else { delete now[i]; delete v.colors[i]; } }); v.dirty = true; };
-    const sync = () => all.forEach(s => s());
-    const list = groups => {
-      const rows = groups.map(g => {
-        const b = CH.map(c => h('button', { class: 'sw', type: 'button', 'aria-label': g.name + ' ' + (c || '原色'), title: c || '原色', style: c ? 'background:' + c : null, onclick: () => { dye(g.parts, c); sync(); } }, c ? '' : '原'));
-        const own = h('input', { class: 'sw own', type: 'color', value: '#c8102e', 'aria-label': g.name + ' 自訂顏色', title: '自訂顏色' });
-        own.addEventListener('input', () => { dye(g.parts, own.value); sync(); });
-        all.push(() => {
-          const c = now[g.parts[0]] || '', same = g.parts.every(i => (now[i] || '') === c), mine = same && !CH.includes(c);
-          b.forEach((x, k) => press(x, same && CH[k] === c));
-          own.classList.toggle('on', mine);
-          if (same && c && c !== own.value) own.value = c;      // 打開調色盤時從目前的顏色開始調
-        });
-        return h('div', { class: 'row' }, h('span', {}, g.name), b, own);
-      });
-      // 小螢幕一次只列一個部位，才不會蓋住車
-      const tabs = groups.map((g, i) => h('button', { class: 'btn', type: 'button', onclick: () => choose(i) }, g.name));
-      const choose = i => { tabs.forEach((b, k) => press(b, k === i)); rows.forEach((r, k) => r.classList.toggle('on', k === i)); };
-      choose(0);
-      return h('div', { class: 'set' }, h('div', { class: 'part' }, tabs), rows);
+  // 圖案：[名稱, 畫法, 顏色…]。畫法的編號對應 viewer.js 的 dye()
+  const PATTERN = {
+    forest: ['森林迷彩', 2, '#5b6b3a', '#2f3f22', '#8a7448', '#1c1f1a'],
+    desert: ['沙漠迷彩', 2, '#d2bd90', '#a98a5c', '#80613f', '#ece0c0'],
+    snow: ['雪地迷彩', 2, '#eef1f3', '#b3bac2', '#7d858e', '#4e555d'],
+    navy: ['海洋迷彩', 2, '#2a6496', '#123456', '#7fa9cc', '#0c1826'],
+    pixel: ['數位迷彩', 3, '#66754a', '#36452b', '#a39a78', '#1d211b'],
+    city: ['都市數位', 3, '#9aa1a8', '#5c636b', '#d5d9dd', '#2a2e33'],
+    warn: ['警示斜紋', 4, '#f2b807', '#191b1e'],
+    check: ['棋盤格', 5, '#eceef0', '#1b1d20'],
+    tiger: ['虎紋', 6, '#e8801b', '#17181a'],
+    dusk: ['漸層', 7, '#7b2ff7', '#f0386b', '#ffb400']
+  };
+  const rgb = c => [1, 3, 5].map(k => parseInt(c.slice(k, k + 2), 16) / 255);
+
+  /** 圖案的小預覽，只是示意 */
+  function chip(P) {
+    const e = h('canvas', { width: 34, height: 34, 'aria-hidden': 'true' }), g = e.getContext('2d'), m = P[1], c = P.slice(2);
+    const hash = (x, y) => { const v = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return v - Math.floor(v); };
+    const noise = (x, y) => { const a = Math.floor(x), b = Math.floor(y), s = t => t * t * (3 - 2 * t), u = s(x - a), v = s(y - b); return (hash(a, b) * (1 - u) + hash(a + 1, b) * u) * (1 - v) + (hash(a, b + 1) * (1 - u) + hash(a + 1, b + 1) * u) * v; };
+    const at = (x, y) => {
+      if (m === 4) return c[((x + y) / 8 | 0) % 2];
+      if (m === 5) return c[((x / 4 | 0) + (y / 4 | 0)) % 2];
+      if (m === 6) return Math.sin(x * .55 + 5 * noise(x / 9, y / 9)) > .2 ? c[1] : c[0];
+      if (m === 3) { x = (x / 4 | 0) * 4; y = (y / 4 | 0) * 4; }
+      return noise(x / 7 + 31, y / 7) > .68 ? c[3] : noise(x / 8 + 17, y / 8) > .6 ? c[2] : noise(x / 9, y / 9) > .5 ? c[1] : c[0];
     };
-    const base = list(R.groups), more = R.more ? list(R.more) : null;
+    if (m === 7) { const G = g.createLinearGradient(0, 0, 34, 0); c.forEach((x, i) => G.addColorStop(i / 2, x)); g.fillStyle = G; g.fillRect(0, 0, 34, 34); return e; }
+    for (let y = 0; y < 34; y++) for (let x = 0; x < 34; x++) { g.fillStyle = at(x, y); g.fillRect(x, y, 1, 1); }
+    return e;
+  }
+
+  /** 換色面板：先選部位，再點顏色或圖案。「進階配色」的每個零件收在部位選單的下半部。
+      小螢幕只有兩排：上排是分頁和部位，下排是目前分頁的選項 */
+  function paintPanel(v, R) {
+    const now = {}, CH = ['', ...SWATCH];                 // now：零件編號 → '#顏色' 或圖案代號
+    const every = [...new Set(R.groups.flatMap(g => g.parts))];
+    const spots = [{ name: '整台漆面', parts: every }, ...R.groups, ...(R.more || [])], head = 1 + R.groups.length;
+    let cur = spots[1];
+    const dye = (parts, c) => {
+      parts.forEach(i => {
+        const P = PATTERN[c];
+        if (c) { now[i] = c; v.colors[i] = P ? { mode: P[1], set: P.slice(2).map(rgb) } : { mode: 1, set: [rgb(c)] }; } else { delete now[i]; delete v.colors[i]; }
+      });
+      v.dirty = true;
+      sync();
+    };
+    const tint = CH.map(c => h('button', { class: 'sw', type: 'button', 'aria-label': c || '原色', title: c || '原色', style: c ? 'background:' + c : null, onclick: () => dye(cur.parts, c) }, c ? '' : '原'));
+    const own = h('input', { class: 'sw own', type: 'color', value: '#c8102e', 'aria-label': '自訂顏色', title: '自訂顏色' });
+    own.addEventListener('input', () => dye(cur.parts, own.value));
+    const keys = Object.keys(PATTERN), pats = keys.map(k => h('button', { class: 'btn pat', type: 'button', onclick: () => dye(cur.parts, now[cur.parts[0]] === k ? '' : k) }, chip(PATTERN[k]), PATTERN[k][0]));
     const looks = (R.looks || []).map(l => h('button', { class: 'btn', type: 'button', onclick: () => {
       if (l.colors.some(c => c)) R.groups.forEach((g, i) => dye(g.parts, l.colors[i])); else dye(Object.keys(now), '');       // 原色：連進階改過的也還原
-      sync();
     } }, l.name));
-    let adv = null;
-    if (more) {
-      more.hidden = true;
-      adv = h('button', { class: 'btn adv', type: 'button', 'aria-pressed': 'false', onclick: () => { more.hidden = !more.hidden; base.hidden = !more.hidden; press(adv, !more.hidden); } }, '進階配色');
-    }
+    const sync = () => {
+      const c = now[cur.parts[0]] || '', same = cur.parts.every(i => (now[i] || '') === c), plain = c[0] === '#';
+      tint.forEach((x, k) => press(x, same && CH[k] === c));
+      own.classList.toggle('on', same && plain && !CH.includes(c));
+      if (same && plain && c !== own.value) own.value = c;       // 打開調色盤時從目前的顏色開始調
+      pats.forEach((x, k) => press(x, same && keys[k] === c));
+    };
+    const opt = (g, i) => h('option', { value: i }, g.name);
+    const spot = h('select', { 'aria-label': '選部位', onchange: () => { cur = spots[spot.value]; spot.blur(); sync(); } },
+      h('optgroup', { label: '常用部位' }, spots.slice(0, head).map(opt)), R.more ? h('optgroup', { label: '進階配色，單一零件' }, R.more.map((g, i) => opt(g, i + head))) : null);
+    spot.value = 1;
+    const panes = [['顏色', 'tint', [...tint, own]], ['圖案', 'pats', pats], ['整套', 'looks', looks]].filter(p => p[2].length);
+    const box = h('div', { class: 'paint', role: 'group', 'aria-label': '換色' });
+    const tabs = panes.map(([t, k]) => h('button', { class: 'btn', type: 'button', onclick: () => show(k) }, t));
+    const strips = panes.map(([t, k, kids]) => h('div', { class: 'strip ' + k }, h('b', {}, t), kids));
+    const show = k => { box.dataset.tab = k; panes.forEach((p, i) => { press(tabs[i], p[1] === k); strips[i].classList.toggle('on', p[1] === k); }); };
+    box.append(h('div', { class: 'head' }, h('div', { class: 'tabs' }, tabs), spot), ...strips);
+    show('tint');
     sync();
-    return h('div', { class: 'paint', role: 'group', 'aria-label': '換色' }, h('div', { class: 'head' }, h('div', { class: 'looks' }, looks), adv), base, more);
+    return box;
   }
 
   // ---------- 路由 ----------
