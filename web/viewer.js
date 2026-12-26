@@ -79,9 +79,8 @@ void main(){
       this.car = null;              // {pose:[x,y,z,yaw], box, meshes:[], splat:bool}
       this.clip = null;
       this.inside = null;           // [x0,y0,z0,x1,y1,z1]：有設定時人只能在這個範圍裡走
-      this.walk = 0;                // 按住前進 1、後退 -1
-      this.stick = [0, 0];          // 搖桿開車：[前後, 左右]，-1 到 1
-      this.keys = new Set();        // 鍵盤開車時按住的鍵
+      this.stick = [0, 0];          // 搖桿：[前後, 左右]，-1 到 1。跟車時開車，不跟車時走路
+      this.keys = new Set();        // 按住的鍵
       this.follow = null;           // 跟在車後面：{az 偏移, el, dist}
       this.area = null;             // 車子中心可以到的範圍 [x0,y0,x1,y1]
       this.colors = {};
@@ -341,14 +340,40 @@ void main(){
       if (on) {
         this.stop();
         this.follow = { az: 0, el: .5, dist: (this.car.box[3] - this.car.box[0]) * 1.7 + 1.2 };
-      } else { this.follow = null; this.keys.clear(); }
+      } else this.follow = null;
       this.dirty = true;
       if (this.o.onFollow) this.o.onFollow(!!this.follow);
     }
 
-    drive(dt) {
-      const K = this.keys, on = (...k) => k.some(x => K.has(x)) ? 1 : 0;
-      const f = clamp(this.stick[0] + on('arrowup', 'w') - on('arrowdown', 's'), -1, 1), t = clamp(this.stick[1] + on('arrowright', 'd') - on('arrowleft', 'a'), -1, 1);
+    /** 每格處理一次按住的鍵和搖桿：跟車時開車，室內走路，其他時候環繞 */
+    manual(dt) {
+      const K = this.keys, on = k => K.has(k) ? 1 : 0, p = this.pos;
+      if (!K.size && !this.stick[0] && !this.stick[1]) return;
+      const f = clamp(this.stick[0] + on('arrowup') - on('arrowdown'), -1, 1), t = clamp(this.stick[1] + on('arrowright') - on('arrowleft'), -1, 1);
+      const ws = on('w') - on('s'), ad = on('d') - on('a'), up = on('e') - on('q');
+      if (this.follow) return this.drive(dt, clamp(f + ws, -1, 1), clamp(t + ad, -1, 1));
+      this.anim = null;
+      if (this.inside) {
+        if (t) this.look(-t * 1.3 * dt, 0);
+        this.step(clamp(f + ws, -1, 1) * 1.8 * dt, ad * 1.8 * dt);
+        p.tg[2] += up * dt;
+      } else {
+        const s = Math.max(.6, p.dist * .5) * dt, c = Math.cos(p.az), n = Math.sin(p.az);
+        p.az += t * 1.2 * dt;
+        p.el += f * .8 * dt;
+        p.tg[0] += (-c * ws - n * ad) * s;
+        p.tg[1] += (-n * ws + c * ad) * s;
+        p.tg[2] += up * s;
+      }
+      this.keep();
+    }
+
+    hold(key, down) {
+      if (down) { this.stop(); this.keys.add(key); } else this.keys.delete(key);
+      if (this.o.onKeys) this.o.onKeys(this.keys);
+    }
+
+    drive(dt, f, t) {
       if (!f && !t) return;
       const p = this.car.pose, A = this.area;
       p[3] -= t * 1.1 * dt;                            // 每秒最多轉 63 度
@@ -486,39 +511,25 @@ void main(){
         this.pos.dist *= Math.exp(roll * .0011);
         this.keep();
       }, { passive: false });
-      // 跟車時用鍵盤開車，不必先點畫面
-      const DRIVE = ['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'w', 'a', 's', 'd'];
+      // 鍵盤：不必先點畫面，按住就會動
+      const MOVE = ['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'w', 'a', 's', 'd', 'q', 'e'];
       this.keyDown = e => {
-        const k = e.key.toLowerCase();
-        if (!this.follow || e.ctrlKey || e.metaKey || e.altKey || !DRIVE.includes(k) || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+        const k = e.key.toLowerCase(), zoom = { '+': .9, '=': .9, '-': 1.11 }[k];
+        if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA|VIDEO)$/.test(e.target.tagName)) return;
+        if (!zoom && !MOVE.includes(k)) return;
+        if (this.box.getBoundingClientRect().bottom < 160) return;      // 已經捲到下面看資料，方向鍵留給捲動
         e.preventDefault();
-        this.keys.add(k);
+        if (!zoom) return this.keys.has(k) || this.hold(k, true);
+        this.stop();
+        if (this.follow) this.zoomCar(zoom);
+        else if (this.inside) this.step(zoom < 1 ? .4 : -.4, 0);
+        else { this.pos.dist *= zoom; this.keep(); }
       };
-      this.keyUp = e => this.keys.delete(e.key.toLowerCase());
-      this.keyOff = () => this.keys.clear();
+      this.keyUp = e => this.hold(e.key.toLowerCase(), false);
+      this.keyOff = () => { this.keys.clear(); if (this.o.onKeys) this.o.onKeys(this.keys); };
       addEventListener('keydown', this.keyDown);
       addEventListener('keyup', this.keyUp);
       addEventListener('blur', this.keyOff);
-      c.addEventListener('keydown', e => {
-        if (this.follow) return;
-        if (e.ctrlKey || e.metaKey || e.altKey) return;
-        const k = e.key.toLowerCase(), p = this.pos, s = Math.max(.1, p.dist * .05), f = [-Math.cos(p.az), -Math.sin(p.az)];
-        const mv = (a, b) => { p.tg[0] += (f[0] * a - f[1] * b) * s; p.tg[1] += (f[1] * a + f[0] * b) * s; };
-        const act = this.inside ? {
-          arrowleft: () => this.look(.08, 0), arrowright: () => this.look(-.08, 0), arrowup: () => this.look(0, -.06), arrowdown: () => this.look(0, .06),
-          '+': () => this.step(.4, 0), '=': () => this.step(.4, 0), '-': () => this.step(-.4, 0),
-          w: () => this.step(.25, 0), s: () => this.step(-.25, 0), a: () => this.step(0, -.25), d: () => this.step(0, .25), q: () => p.tg[2] -= .12, e: () => p.tg[2] += .12
-        } : {
-          arrowleft: () => p.az -= .08, arrowright: () => p.az += .08, arrowup: () => p.el += .06, arrowdown: () => p.el -= .06,
-          '+': () => p.dist *= .9, '=': () => p.dist *= .9, '-': () => p.dist *= 1.11,
-          w: () => mv(1, 0), s: () => mv(-1, 0), a: () => mv(0, 1), d: () => mv(0, -1), q: () => p.tg[2] -= s, e: () => p.tg[2] += s
-        }[k];
-        if (!act) return;
-        e.preventDefault();
-        this.stop();
-        act();
-        this.keep();
-      });
     }
 
     // ---------- 畫面 ----------
@@ -527,7 +538,7 @@ void main(){
       this.raf = requestAnimationFrame(t => this.frame(t));
       const dt = Math.min(.05, (ts - (this.ts || ts)) / 1e3), gap = ts - (this.ts || ts), p = this.pos;
       this.ts = ts;
-      if (this.car) this.drive(Math.min(.12, gap / 1e3));
+      this.manual(Math.min(.12, gap / 1e3));
       if (this.follow) this.chase(Math.min(.12, gap / 1e3));
       else if (this.anim) {
         const k = Math.min(1, (ts - this.anim.t) / 900), s = k * k * (3 - 2 * k), { a, b } = this.anim, mix = (u, v) => u + (v - u) * s;
@@ -535,8 +546,7 @@ void main(){
         this.dirty = true;
         if (this.inside) this.keep();
         if (k === 1) this.anim = null;
-      } else if (this.walk) this.step(this.walk * 1.8 * dt, 0);
-      else if (this.spin && this.inside) {
+      } else if (this.spin && this.inside) {
         this.look(.1 * dt, 0);
       } else if (this.spin) {
         const R = this.spinRange;

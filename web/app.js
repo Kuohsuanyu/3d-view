@@ -104,18 +104,18 @@
 
     let v;
     try {
-      v = viewer = new Viewer(stage, { onProgress: p => say(text.textContent || '載入中…', p), onError: m => say(m), onSpin: s => spin && press(spin, s), onCar: () => check(), onFollow: s => chase(s) });
+      v = viewer = new Viewer(stage, { onProgress: p => say(text.textContent || '載入中…', p), onError: m => say(m), onSpin: s => spin && press(spin, s), onCar: () => check(), onFollow: s => chase(s), onKeys: k => lit(k) });
       stage.append(up, down, msg);
     } catch (e) { console.error(e); say(e.message); }
 
     // 上方：版本、換色、全螢幕
-    let current = null, spin = null, walkers = [], chase = () => {};
+    let current = null, spin = null, chase = () => {}, lit = () => {}, panel = () => {};
     let first = V.versions.find(x => x.id === V.default) || V.versions[0];      // 預設用最清楚的版本
     const failed = risk.get(A.id) === first.id, safe = V.versions.find(x => x.mb < first.mb && x.layers[0].type === first.layers[0].type);
     if (failed && safe) first = safe;
     addEventListener('pagehide', () => risk.set(A.id, ''), { once: true });          // 正常離開不算當掉
-    const pick = h('select', { 'aria-label': '顯示版本', onchange: () => load(pick.value) }, V.versions.map(x => h('option', { value: x.id }, x.name + (x.mb ? '（' + x.mb + ' MB）' : ''))));
-    up.append(pick);
+    const pick = h('select', { 'aria-label': '顯示版本', onchange: () => { pick.blur(); load(pick.value); } }, V.versions.map(x => h('option', { value: x.id }, x.name + (x.mb ? '（' + x.mb + ' MB）' : ''))));
+    up.append(h('a', { class: 'btn', href: '#/' }, '← 主畫面'), pick);
     const toggle = (t, on, f) => { const b = h('button', { class: 'btn', type: 'button', 'aria-pressed': String(on), onclick: () => { const s = b.getAttribute('aria-pressed') !== 'true'; press(b, s); f(s); } }, t); return b; };
     let paint = null, paintBtn = null;
     if (v && V.recolor) {
@@ -154,13 +154,6 @@
         : { near: .4, far: 60, box: [V.box[0] - 3, V.box[1] - 3, -.5, V.box[3] + 3, V.box[4] + 3, V.box[5] + 2] };
       // 下方：視角與開關
       const views = V.views.map(w => { const b = h('button', { class: 'btn', type: 'button', onclick: () => { if (spin) press(spin, false); if (roof && w.roof !== undefined) setRoof(w.roof); v.go([w.az, w.el, w.dist, w.target]); } }, w.name); down.append(b); return { w, b }; });
-      const walk = walkers = V.inside ? [['前進', 1], ['後退', -1]].map(([t, s]) => {
-        const b = h('button', { class: 'btn walk', type: 'button', onpointerdown: e => { try { b.setPointerCapture(e.pointerId); } catch (_) { /* 模擬事件 */ } v.stop(); v.walk = s; }, oncontextmenu: e => e.preventDefault(),
-          onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); v.stop(); v.step(s * .4, 0); } } }, t);
-        for (const n of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) b.addEventListener(n, () => { v.walk = 0; });
-        down.append(b);
-        return b;
-      }) : [];
       let roof = null;
       const setRoof = s => { press(roof, s); v.clip = v.inside ? (V.clip_xy ? 1e6 : null) : s ? null : V.clip_z; v.dirty = true; };
       if (V.clip_z) { roof = toggle(V.clip_xy ? '屋頂和外圍' : '屋頂', false, setRoof); down.append(roof); v.clip = V.clip_z; v.clipXY = V.clip_xy || null; }
@@ -170,7 +163,7 @@
       const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, auto = A.type === 'vehicle' && !calm;
       spin = toggle('自動旋轉', auto, s => { v.anim = null; v.spin = s; });
       down.append(spin);
-      const hint = h('p', { class: 'hint' }, matchMedia('(pointer: coarse)').matches ? '單指轉頭，雙指張開往前走' : '拖曳轉頭，滾輪前後走');
+      const hint = h('p', { class: 'hint' }, matchMedia('(pointer: coarse)').matches ? '搖桿走路，單指拖曳轉頭' : '方向鍵走路，滑鼠拖曳轉頭');
       v.cv.addEventListener('pointerdown', () => hint.remove(), { once: true });
       let mode = null;
       setMode = ver => {
@@ -179,7 +172,7 @@
         mode = on;
         v.inside = on ? V.inside : null;
         views.forEach(x => { x.b.hidden = !!V.inside && !!x.w.inside !== on; });
-        walk.forEach(b => { b.hidden = !on; });
+        panel();
         if (on && hint.parentNode === null && !v.moved) stage.append(hint);
         hint.hidden = !on;
         v.moved = true;
@@ -203,12 +196,68 @@
     let check = () => {};
     if (A.type === 'field' && v) {
       const cars = catalog.assets.filter(a => a.type === 'vehicle');
+      controls();
       if (cars.length) carTools(cars);
     }
 
-    /** 選一台車放進場域，用畫面上的搖桿開 */
+    /** 左下角的操作區：電腦顯示方向鍵，手機顯示搖桿；有車時可以切換開車或走路 */
+    function controls() {
+      const knob = h('i'), stick = h('div', { class: 'stick', role: 'group', 'aria-label': '搖桿，也可以用鍵盤方向鍵' }, h('span', {}, '前進'), h('span', {}, '後退'), knob);
+      let held = null;
+      const steer = (x, y) => {
+        const n = Math.hypot(x, y), k = n > 1 ? 1 / n : 1, soft = t => Math.abs(t) < .14 ? 0 : (t - Math.sign(t) * .14) / .86;
+        knob.style.transform = 'translate(' + x * k * 38 + 'px,' + y * k * 38 + 'px)';
+        v.stick = [soft(-y * k), soft(x * k)];
+      };
+      const push = e => { const r = stick.getBoundingClientRect(); steer((e.clientX - r.left - r.width / 2) / (r.width * .36), (e.clientY - r.top - r.height / 2) / (r.height * .36)); };
+      stick.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        held = e.pointerId;
+        try { stick.setPointerCapture(held); } catch (_) { /* 模擬事件 */ }
+        v.stop();
+        push(e);
+      });
+      stick.addEventListener('pointermove', e => { if (e.pointerId === held) push(e); });
+      for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) stick.addEventListener(t, e => { if (e.pointerId === held) { held = null; steer(0, 0); } });
+      stick.addEventListener('contextmenu', e => e.preventDefault());
+      const ARROWS = [['arrowup', '↑', '前進'], ['arrowleft', '←', '左轉'], ['arrowdown', '↓', '後退'], ['arrowright', '→', '右轉']];
+      const arrows = ARROWS.map(([k, t, label]) => {
+        const b = h('button', { type: 'button', class: 'key ' + k, tabindex: -1, 'aria-label': label }, t);
+        b.addEventListener('pointerdown', e => { e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch (_) { /* 模擬事件 */ } v.hold(k, true); });
+        for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(n, () => v.hold(k, false));
+        b.addEventListener('contextmenu', e => e.preventDefault());
+        return b;
+      });
+      const pad = h('div', { class: 'arrows', role: 'group', 'aria-label': '方向鍵' }, arrows);
+      lit = K => arrows.forEach((b, i) => b.classList.toggle('on', K.has(ARROWS[i][0])));
+
+      const drive = h('button', { class: 'btn', type: 'button', onclick: () => v.setFollow(true) }, '開車'), walk = h('button', { class: 'btn', type: 'button', onclick: () => v.setFollow(false) });
+      const who = h('div', { class: 'who', role: 'group', 'aria-label': '切換控制對象' }, drive, walk);
+      let keys = matchMedia('(pointer: fine)').matches;
+      try { const kept = localStorage.getItem('ivw-control'); if (kept) keys = kept === 'keys'; } catch (e) { /* 不能存就用預設 */ }
+      const change = h('button', { class: 'swap', type: 'button', onclick: () => { keys = !keys; try { localStorage.setItem('ivw-control', keys ? 'keys' : 'stick'); } catch (e) { /* 同上 */ } v.stick = [0, 0]; panel(); } });
+      const box = h('div', { class: 'pad', hidden: true }, who, pad, stick, change);
+      stage.append(box);
+      new ResizeObserver(() => { box.style.bottom = down.offsetHeight + 22 + 'px'; }).observe(down);
+      panel = () => {
+        const f = !!v.follow;
+        box.hidden = !v.car && !v.inside;          // 從外面環繞看、又沒有車時用不到
+        who.hidden = !v.car;
+        walk.textContent = v.inside ? '走路' : '環繞看';
+        press(drive, f);
+        press(walk, !f);
+        pad.hidden = !keys || (!f && !v.inside);
+        stick.hidden = keys || (!f && !v.inside);
+        change.hidden = pad.hidden && stick.hidden;
+        change.textContent = keys ? '改用搖桿' : '改用方向鍵';
+      };
+      chase = s => { if (s && spin) press(spin, false); panel(); };
+      panel();
+    }
+
+    /** 選一台車放進場域開 */
     function carTools(cars) {
-      const state = h('p', { class: 'state', role: 'status' }, '選一台車放進來，就能用搖桿開，也能直接拖著它走。');
+      const state = h('p', { class: 'state', role: 'status' }, '選一台車放進來，就能用方向鍵或搖桿開，也能直接拖著它走。');
       const options = () => [h('option', { value: '' }, '沒有車'), cars.map(c => h('option', { value: c.path }, c.name.zh))];
       const quick = h('select', { 'aria-label': '選一台車放進來' }, h('option', { value: '' }, '放一台車…'), cars.map(c => h('option', { value: c.path }, c.name.zh)), h('option', { value: '-', hidden: true }, '移走車輛'));
       const sel = h('select', {}, options()), rot = h('input', { type: 'range', min: -180, max: 180, step: 5, value: 0 });
@@ -227,37 +276,10 @@
         rot.value = Math.round(v.car.pose[3] * 180 / Math.PI);
       };
 
-      // 搖桿：上下是前進後退，左右是轉彎
-      const knob = h('i'), stick = h('div', { class: 'stick', role: 'group', 'aria-label': '開車搖桿，也可以用鍵盤方向鍵', hidden: true }, h('span', {}, '前進'), h('span', {}, '後退'), knob);
-      let held = null;
-      const steer = (x, y) => {
-        const n = Math.hypot(x, y), k = n > 1 ? 1 / n : 1, soft = t => Math.abs(t) < .14 ? 0 : (t - Math.sign(t) * .14) / .86;
-        knob.style.transform = 'translate(' + x * k * 38 + 'px,' + y * k * 38 + 'px)';
-        v.stick = [soft(-y * k), soft(x * k)];
-      };
-      const push = e => { const r = stick.getBoundingClientRect(); steer((e.clientX - r.left - r.width / 2) / (r.width * .36), (e.clientY - r.top - r.height / 2) / (r.height * .36)); };
-      stick.addEventListener('pointerdown', e => {
-        e.preventDefault();
-        held = e.pointerId;
-        try { stick.setPointerCapture(held); } catch (_) { /* 模擬事件 */ }
-        v.stop();
-        push(e);
-      });
-      stick.addEventListener('pointermove', e => { if (e.pointerId === held) push(e); });
-      for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) stick.addEventListener(t, e => { if (e.pointerId === held) { held = null; steer(0, 0); } });
-      stick.addEventListener('contextmenu', e => e.preventDefault());
-      stage.append(stick);
-      new ResizeObserver(() => { stick.style.bottom = down.offsetHeight + 26 + 'px'; }).observe(down);
-
-      const behind = toggle('跟車', false, s => v.setFollow(s));
-      behind.hidden = true;
-      down.append(behind);
-      chase = s => { press(behind, s); if (s && spin) press(spin, false); walkers.forEach(x => { x.hidden = s || !v.inside; }); };
-
       const drop = () => {
         v.dropCar();
         v.carState = null;
-        stick.hidden = behind.hidden = true;
+        panel();
         sel.value = quick.value = '';
         quick.lastChild.hidden = true;
         state.className = 'state';
@@ -279,18 +301,19 @@
           say('');
           sel.value = quick.value = path;
           quick.lastChild.hidden = false;
-          stick.hidden = behind.hidden = false;
+          panel();
           stage.querySelectorAll('.hint').forEach(x => x.remove());
           check();
           v.setFollow(true);
         } catch (e) { console.error(e); if (my === route) { say('車輛載入失敗：' + e.message); if (!v.car) sel.value = quick.value = ''; } }
         finally { sel.disabled = quick.disabled = false; }
       };
-      sel.onchange = () => put(sel.value);
-      quick.onchange = () => put(quick.value);
+      sel.onchange = () => { sel.blur(); put(sel.value); };
+      quick.onchange = () => { quick.blur(); put(quick.value); };
+      rot.onchange = () => rot.blur();
       rot.oninput = () => { if (!v.car) return; v.car.pose[3] = rot.value * Math.PI / 180; v.touch(); check(); };
       up.insertBefore(quick, pick.nextSibling);
-      side.append(h('section', {}, h('h2', {}, '放一台車進來開'), h('div', { class: 'place' }, h('label', {}, '車輛', sel), h('label', {}, '轉方向', rot), state, h('p', { class: 'tip' }, '推搖桿開車，電腦也可以按方向鍵。拖曳空白處可以換角度看。'))));
+      side.append(h('section', {}, h('h2', {}, '放一台車進來開'), h('div', { class: 'place' }, h('label', {}, '車輛', sel), h('label', {}, '轉方向', rot), state, h('p', { class: 'tip' }, '電腦按方向鍵開車，手機推搖桿。左下角可以切換「開車」和「走路」。拖曳空白處可以換角度看。'))));
     }
 
     if (A.isaac && !vault) side.append(h('section', {}, h('h2', {}, '在 Isaac Sim 使用'), h('ol', {}, h('li', {}, 'File → Open，開啟 ', h('code', {}, dir + A.isaac.open), '。'), (A.isaac.steps || []).map(t => h('li', {}, t)))));
