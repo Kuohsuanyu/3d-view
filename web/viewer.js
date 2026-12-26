@@ -28,7 +28,8 @@ void main(){
   int id=int(B.w&31u);
   if(!car&&PC[id].a>0.){          // 換色：保留原本的明暗，只換油漆的部分
     vec3 g=vc.rgb;float mx=max(g.r,max(g.g,g.b)),mn=min(g.r,min(g.g,g.b)),h;vec3 n;
-    if(PK[id].x<1.5){h=smoothstep(id==1?.03:.10,id==1?.16:.32,(g.r-max(g.g,g.b))/max(g.r,.02));n=PC[id].rgb*min(g.r/PK[id].y,1.5)+max(mn-.22*mx,0.)*.8;}
+    if(PK[id].x<.5||PK[id].x>2.5){float L=(g.r+g.g+g.b)/3.;h=smoothstep(.02,.10,vc.a);n=PC[id].rgb*min(pow(L/PK[id].y,.8),1.+.7*(1.-max(PC[id].r,max(PC[id].g,PC[id].b))));}   // 整個零件上色，只留明暗；邊緣很淡的點不染，才不會暈開
+    else if(PK[id].x<1.5){h=smoothstep(id==1?.03:.10,id==1?.16:.32,(g.r-max(g.g,g.b))/max(g.r,.02));n=PC[id].rgb*min(g.r/PK[id].y,1.5)+max(mn-.22*mx,0.)*.8;}
     else{float L=(g.r+g.g+g.b)/3.;h=(1.-smoothstep(.38,.62,(mx-mn)/max(mx,.02)))*(1.-smoothstep(.55,.8,L));n=PC[id].rgb*min(pow(clamp(L/PK[id].y,.02,4.),.7),1.+.7*(1.-max(PC[id].r,max(PC[id].g,PC[id].b))));}
     vc.rgb=mix(g,min(n,1.),h);
   }
@@ -280,7 +281,7 @@ void main(){
     setSlot(k, S) {
       const gl = this.gl, h = S ? S.reduce((a, s) => a + s.h, 0) : 0;
       if (h > gl.getParameter(gl.MAX_TEXTURE_SIZE)) throw new Error('這台裝置的顯示晶片放不下這個版本，請改用標準版。');
-      const next = S && { tex: this.splatTex(S, h), ref: S[0].D.ref };
+      const next = S && { tex: this.splatTex(S, h), ref: S[0].D.ref, lum: S[0].D.lum };
       if (this.slots[k]) gl.deleteTexture(this.slots[k].tex);
       this.slots[k] = next;
       let row = 0;
@@ -713,8 +714,8 @@ void main(){
         gl.uniform1i(u.T1, 1);
         [0, 1].forEach(k => { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(gl.TEXTURE_2D, this.slots[k] ? this.slots[k].tex : this.blank); });
         gl.uniform4fv(u.O, this.car ? this.car.pose : zero);
-        const pc = new Float32Array(128), pk = new Float32Array(64).fill(1), R = this.recolor, ref = this.slots[0] && this.slots[0].ref;
-        if (R && ref) for (const [id, c] of Object.entries(this.colors)) { pc.set([...c, 1], id * 4); pk.set([R.kind[id], ref[id]], id * 2); }
+        const pc = new Float32Array(128), pk = new Float32Array(64).fill(1), R = this.recolor, { ref, lum } = this.slots[0] || {};
+        if (R && ref) for (const [id, c] of Object.entries(this.colors)) { const k = R.kind[id] || 0; pc.set([...c, 1], id * 4); pk.set([k, k === 1 || k === 2 ? ref[id] : lum[id]], id * 2); }
         gl.uniform4fv(u.PC, pc);
         gl.uniform2fv(u.PK, pk);
         gl.depthMask(false);

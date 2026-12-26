@@ -89,12 +89,19 @@ button,input,select{font:inherit;color:inherit}
 .stick span+span{top:auto;bottom:5px}
 .place .tip{font-size:13.5px;color:var(--sub)}
 .paint{position:absolute;right:12px;top:62px;max-width:calc(100% - 24px);max-height:calc(100% - 130px);overflow:auto;background:rgba(255,255,255,.96);border:1px solid var(--line);border-radius:9px;padding:12px 14px}
-.looks{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.head{display:flex;gap:6px;align-items:flex-start;margin-bottom:8px}
+.looks{display:flex;gap:6px;flex-wrap:wrap;flex:1;min-width:0}
 .part{display:none}
 .row{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:14px}
 .row>span{width:7.5em}
 .sw{width:26px;height:26px;border:1px solid var(--line);border-radius:50%;padding:0;cursor:pointer;font-size:12px;background:#fff}
-.sw[aria-pressed=true]{outline:2px solid var(--ink);outline-offset:2px}
+.own{-webkit-appearance:none;appearance:none;overflow:hidden;background:conic-gradient(#e53935,#fbc02d,#43a047,#00acc1,#3949ab,#8e24aa,#e53935)}
+.own::-webkit-color-swatch-wrapper{padding:0}
+.own::-webkit-color-swatch{border:0;border-radius:50%;opacity:0}
+.own::-moz-color-swatch{border:0;border-radius:50%;opacity:0}
+.own.on::-webkit-color-swatch{opacity:1}
+.own.on::-moz-color-swatch{opacity:1}
+.sw[aria-pressed=true],.own.on{outline:2px solid var(--ink);outline-offset:2px}
 .side{overflow:auto;background:var(--card);border-left:1px solid var(--line);padding:20px 22px 40px}
 .back{display:inline-block;font-size:14.5px;color:var(--sub);margin-bottom:8px}
 .side h1{font-size:24px;line-height:1.35}
@@ -126,11 +133,12 @@ button,input,select{font:inherit;color:inherit}
 @media(max-width:1200px),(max-height:500px){
   .painting .tools.down{display:none}
   .paint{left:0;right:0;top:auto;bottom:0;max-width:none;max-height:60%;padding:10px 12px 12px;border-width:1px 0 0;border-radius:0}
-  .looks,.part{display:flex;flex-wrap:nowrap;gap:6px;margin:0 -12px 8px;padding:0 12px;overflow-x:auto;scrollbar-width:none}
+  .looks,.part{display:flex;flex-wrap:nowrap;gap:6px;overflow-x:auto;scrollbar-width:none}
+  .part{margin:0 -12px 8px;padding:0 12px}
   .looks::-webkit-scrollbar,.part::-webkit-scrollbar{display:none}
-  .looks .btn,.part .btn{flex:none;padding:5px 11px;min-height:36px;font-size:14px}
+  .head .btn,.part .btn{flex:none;padding:5px 11px;min-height:36px;font-size:14px}
   .row{display:none}
-  .row.on{display:grid;grid-template-columns:repeat(9,minmax(0,40px));justify-content:space-between;gap:5px;margin-top:0;padding:3px}
+  .row.on{display:grid;grid-template-columns:repeat(10,minmax(0,40px));justify-content:space-between;gap:5px;margin-top:0;padding:3px}
   .row>span{display:none}
   .row .sw{width:100%;height:auto;aspect-ratio:1}
 }
@@ -157,7 +165,8 @@ button,input,select{font:inherit;color:inherit}
   .side{padding-top:4px}
   .paint{left:auto;top:calc(var(--up,50px) + 8px);bottom:auto;right:8px;width:min(330px,52%);max-height:calc(100% - var(--up,50px) - 16px);border-width:1px;border-radius:9px}
 }
-@media(max-height:500px) and (min-aspect-ratio:1/1) and (min-width:640px){.looks,.part{flex-wrap:wrap}}
+@media(max-height:500px) and (min-aspect-ratio:1/1) and (min-width:640px){.looks{flex-wrap:wrap}}
+@media(min-width:640px) and (min-height:501px){.part{flex-wrap:wrap}}
 @media(max-width:480px){.brand span{display:none}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 @media(pointer:coarse){.swap{display:none}.tools select,.place select,.filter input{font-size:16px}}      /* 小於 16px 時 iPhone 會自己放大整頁 */

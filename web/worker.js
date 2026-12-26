@@ -41,7 +41,7 @@ function splat(u) {
   const dv = new DataView(u.buffer, u.byteOffset + at), b = u.subarray(at);
   const P = new Float32Array(n * 3), X = new Uint32Array(2048 * h * 4), Xf = new Float32Array(X.buffer);
   const s0 = n * 6, c0 = n * 9, q0 = n * 13, p0 = n * 17;
-  const E = new Float32Array(256);
+  const E = new Float32Array(256), H = new Uint32Array(32 * 256);
   for (let i = 0; i < 256; i++) E[i] = Math.exp(D.s0 + i / 255 * D.s1);
   for (let i = 0; i < n; i++) {
     const o = (i >> 10) * 8192 + (i & 1023) * 8;
@@ -61,7 +61,15 @@ function splat(u) {
     X[o + 5] = half(g * (m0 * m6 + m1 * m7 + m2 * m8)) | half(g * (m3 * m3 + m4 * m4 + m5 * m5)) << 16;
     X[o + 6] = half(g * (m3 * m6 + m4 * m7 + m5 * m8)) | half(g * (m6 * m6 + m7 * m7 + m8 * m8)) << 16;
     X[o + 7] = b[p0 + i] | k4 << 8;
+    H[(b[p0 + i] & 31) * 256 + ((b[c0 + 4 * i] + b[c0 + 4 * i + 1] + b[c0 + 4 * i + 2]) / 3 | 0)]++;
   }
+  // 每個零件的代表亮度（由暗到亮排，第 65% 的那一點），整個零件上色時用
+  D.lum = Array.from({ length: 32 }, (_, k) => {
+    const h1 = H.subarray(k * 256, k * 256 + 256), half65 = h1.reduce((a, v) => a + v, 0) * .65;
+    let a = 0, j = 0;
+    while (j < 255 && (a += h1[j]) < half65) j++;
+    return Math.max(.08, j / 255);
+  });
   return { D, P, X, n, h };
 }
 

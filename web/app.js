@@ -419,17 +419,42 @@
     window.IVW = { viewer: v, asset: A, load, current: () => current };
   }
 
+  /** 換色面板：平常只列常用部位；「進階配色」列出每一個拆得出來的零件。每一列最後一格可以自己選顏色 */
   function paintPanel(v, R) {
-    const rows = R.groups.map(g => {
-      const b = ['', ...SWATCH].map(c => h('button', { class: 'sw', type: 'button', 'aria-pressed': String(!c), 'aria-label': g.name + ' ' + (c || '原色'), title: c || '原色', style: c ? 'background:' + c : null, onclick: () => set(c) }, c ? '' : '原'));
-      const set = c => { g.parts.forEach(i => { if (c) v.colors[i] = [1, 3, 5].map(k => parseInt(c.slice(k, k + 2), 16) / 255); else delete v.colors[i]; }); b.forEach((x, k) => press(x, ['', ...SWATCH][k] === c)); v.dirty = true; };
-      return { el: h('div', { class: 'row' }, h('span', {}, g.name), b), set };
-    });
-    // 小螢幕一次只列一個部位，才不會蓋住車
-    const tabs = R.groups.map((g, i) => h('button', { class: 'btn', type: 'button', onclick: () => choose(i) }, g.name));
-    const choose = i => { tabs.forEach((b, k) => press(b, k === i)); rows.forEach((r, k) => r.el.classList.toggle('on', k === i)); };
-    choose(0);
-    return h('div', { class: 'paint', role: 'group', 'aria-label': '換色' }, h('div', { class: 'looks' }, (R.looks || []).map(l => h('button', { class: 'btn', type: 'button', onclick: () => rows.forEach((r, i) => r.set(l.colors[i] || '')) }, l.name))), h('div', { class: 'part' }, tabs), rows.map(r => r.el));
+    const now = {}, all = [], CH = ['', ...SWATCH];      // now：零件編號 → 顏色
+    const dye = (parts, c) => { parts.forEach(i => { if (c) { now[i] = c; v.colors[i] = [1, 3, 5].map(k => parseInt(c.slice(k, k + 2), 16) / 255); } else { delete now[i]; delete v.colors[i]; } }); v.dirty = true; };
+    const sync = () => all.forEach(s => s());
+    const list = groups => {
+      const rows = groups.map(g => {
+        const b = CH.map(c => h('button', { class: 'sw', type: 'button', 'aria-label': g.name + ' ' + (c || '原色'), title: c || '原色', style: c ? 'background:' + c : null, onclick: () => { dye(g.parts, c); sync(); } }, c ? '' : '原'));
+        const own = h('input', { class: 'sw own', type: 'color', value: '#c8102e', 'aria-label': g.name + ' 自訂顏色', title: '自訂顏色' });
+        own.addEventListener('input', () => { dye(g.parts, own.value); sync(); });
+        all.push(() => {
+          const c = now[g.parts[0]] || '', same = g.parts.every(i => (now[i] || '') === c), mine = same && !CH.includes(c);
+          b.forEach((x, k) => press(x, same && CH[k] === c));
+          own.classList.toggle('on', mine);
+          if (same && c && c !== own.value) own.value = c;      // 打開調色盤時從目前的顏色開始調
+        });
+        return h('div', { class: 'row' }, h('span', {}, g.name), b, own);
+      });
+      // 小螢幕一次只列一個部位，才不會蓋住車
+      const tabs = groups.map((g, i) => h('button', { class: 'btn', type: 'button', onclick: () => choose(i) }, g.name));
+      const choose = i => { tabs.forEach((b, k) => press(b, k === i)); rows.forEach((r, k) => r.classList.toggle('on', k === i)); };
+      choose(0);
+      return h('div', { class: 'set' }, h('div', { class: 'part' }, tabs), rows);
+    };
+    const base = list(R.groups), more = R.more ? list(R.more) : null;
+    const looks = (R.looks || []).map(l => h('button', { class: 'btn', type: 'button', onclick: () => {
+      if (l.colors.some(c => c)) R.groups.forEach((g, i) => dye(g.parts, l.colors[i])); else dye(Object.keys(now), '');       // 原色：連進階改過的也還原
+      sync();
+    } }, l.name));
+    let adv = null;
+    if (more) {
+      more.hidden = true;
+      adv = h('button', { class: 'btn adv', type: 'button', 'aria-pressed': 'false', onclick: () => { more.hidden = !more.hidden; base.hidden = !more.hidden; press(adv, !more.hidden); } }, '進階配色');
+    }
+    sync();
+    return h('div', { class: 'paint', role: 'group', 'aria-label': '換色' }, h('div', { class: 'head' }, h('div', { class: 'looks' }, looks), adv), base, more);
   }
 
   // ---------- 路由 ----------
