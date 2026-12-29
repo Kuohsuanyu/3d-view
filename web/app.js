@@ -57,29 +57,34 @@
     app.replaceChildren(h('div', { class: 'home' }, h('div', { class: 'filter' }, tabs, h('input', { type: 'search', placeholder: '搜尋名稱', 'aria-label': '搜尋名稱', oninput: e => { word = e.target.value.trim().toLowerCase(); draw(); } })), list));
     draw();
     const bar = app.querySelector('.filter');
-    farmInfo().then(F => { if (F && bar.isConnected) bar.insertBefore(h('a', { class: 'btn main', href: '#/farm' }, '玩農場任務'), bar.lastChild); });
+    farmInfo().then(F => { if (F && bar.isConnected) bar.insertBefore(h('a', { class: 'btn main', href: '#/play' }, '玩遊戲'), bar.lastChild); });
   }
 
-  // ---------- 農場任務：遊戲在另一個私人庫，加密後一起放在有密碼的網頁裡 ----------
+  // ---------- 玩遊戲：全部的遊戲在另一個私人庫，加密後一起放在有密碼的網頁裡 ----------
   let farm = null;
   const farmInfo = () => farm || (farm = vault ? vault.json('farm/data/fields.json').catch(() => null) : Promise.resolve(null));
-  async function playFarm(my) {
+  async function playFarm(my, first) {
     const F = await farmInfo();
     if (my !== route) return;
     if (!F) return stopPage('這裡沒有放遊戲', '請回主畫面。');
-    const [css, js] = await Promise.all(['farm/style.css', 'farm/game.js'].map(p => vault.data(p)));
+    const [css, js] = await Promise.all(['farm/shared/style.css', 'farm/dist/launcher.js'].map(p => vault.data(p)));
     if (my !== route) return;
     const link = document.querySelector('link[rel=stylesheet]'), style = h('style', {}, new TextDecoder().decode(css)), root = h('div', { id: 'farm-root' });
     link.disabled = true;                          // 兩邊的樣式同名，只留遊戲的
     document.head.append(style);
     document.body.replaceChildren(root);
-    document.title = '農場任務';
+    document.title = '玩遊戲';
+    document.querySelector('meta[name=viewport]').content = 'width=device-width,initial-scale=1,viewport-fit=cover';
     const u = URL.createObjectURL(new Blob([js], { type: 'text/javascript' }));
     await new Promise((ok, no) => { const s = h('script', { src: u }); s.onload = ok; s.onerror = () => no(new Error('遊戲沒有載入完整')); document.head.append(s); });
     URL.revokeObjectURL(u);
-    const back = () => { location.hash = '#/'; location.reload(); };
+    const to = p => { location.hash = p; location.reload(); };
     addEventListener('hashchange', () => location.reload());          // 按瀏覽器的上一頁也回得去
-    window.FarmGames.start(root, { data: vault.data, exit: back, map: p => { const m = /^data\/fields\/([^/]+)\/(.+)$/.exec(p), f = m && F.fields.find(x => x.id === m[1]); return f ? f.library + '/' + m[2] : 'farm/' + p; } });
+    window.FarmGames.start(root, {
+      data: vault.data, first: first || '', mine: first === 'race',                          // 從車輛頁進去就開自己配色的車
+      exit: () => to('#/'), menu: () => to('#/play'),
+      map: p => { const m = /^data\/fields\/([^/]+)\/(.+)$/.exec(p), f = m && F.fields.find(x => x.id === m[1] && x.library); return f ? f.library + '/' + m[2] : 'farm/' + p; }    // 掃描的場域和資料庫共用
+    });
   }
 
   // ---------- 碰撞檢查：把車的底面和障礙框做分離軸測試 ----------
@@ -169,7 +174,7 @@
       paintBtn = toggle('換色', false, s => { paint.hidden = !s; stage.classList.toggle('painting', s); });
       up.append(paintBtn);
     }
-    if (V.game) fetch('../3d-race/index.html', { method: 'HEAD' }).then(r => { if (r.ok && my === route) up.insertBefore(h('a', { class: 'btn', href: '../3d-race/' }, '開去賽車'), paintBtn ? paintBtn.nextSibling : null); }).catch(() => { /* 沒有放遊戲就不顯示 */ });
+    if (V.game) farmInfo().then(F => { if (F && my === route) up.insertBefore(h('a', { class: 'btn', href: '#/play/race' }, '開去賽車'), paintBtn ? paintBtn.nextSibling : null); });
     if (stage.requestFullscreen) up.append(h('button', { class: 'btn r full', type: 'button', 'aria-label': '全螢幕', onclick: () => document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen() }, h('span', {}, '全螢幕')));
 
     /** 量按鈕和面板佔多少，主體移到剩下的空位；轉方向、換尺寸、開關面板時都會重算 */
@@ -531,7 +536,7 @@
       if (!catalog) catalog = await json('catalog.json');
       if (my !== route) return;
       if (!p) return home();
-      if (p === 'farm') { app.replaceChildren(h('p', { class: 'wait' }, '載入遊戲中…')); return await playFarm(my); }
+      if (p === 'play' || p === 'play/race' || p === 'farm') { app.replaceChildren(h('p', { class: 'wait' }, '載入遊戲中…')); return await playFarm(my, p.split('/')[1]); }
       const e = catalog.assets.find(a => a.path === p);
       if (!e) return stopPage('找不到這個項目', '可能已經改名或移除。', h('a', { href: '#/' }, '回到全部'));
       app.replaceChildren(h('p', { class: 'wait' }, '載入中…'));
