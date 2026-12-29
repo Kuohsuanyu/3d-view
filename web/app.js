@@ -119,7 +119,7 @@
 
     // 上方：版本、換色、全螢幕
     let current = null, spin = null, chase = () => {}, lit = () => {}, panel = () => {};
-    // 預設用最清楚的版本，但先顯示標準版，讓人馬上看得到東西，再在背景換上去
+    // 用資產指定的預設版本；它是高清版時先顯示標準版，讓人馬上看得到東西，再在背景換上去
     const best = V.versions.find(x => x.id === V.default) || V.versions[0];
     const safe = V.versions.find(x => x.mb < best.mb && x.layers[0].type === best.layers[0].type) || null, first = safe || best;
     let failed = !!safe && risk.get(A.id) === best.id, turn = 0, trying = false, weak = failed;       // weak：這台裝置只用標準版，放進來的車也一樣
