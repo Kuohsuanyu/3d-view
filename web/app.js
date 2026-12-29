@@ -56,6 +56,30 @@
     const tabs = [['all', '全部'], ['field', '場域'], ['vehicle', '車輛']].map(([k, t]) => h('button', { class: 'btn', type: 'button', 'aria-pressed': String(k === 'all'), onclick: e => { type = k; tabs.forEach(b => press(b, b === e.currentTarget)); draw(); } }, t));
     app.replaceChildren(h('div', { class: 'home' }, h('div', { class: 'filter' }, tabs, h('input', { type: 'search', placeholder: '搜尋名稱', 'aria-label': '搜尋名稱', oninput: e => { word = e.target.value.trim().toLowerCase(); draw(); } })), list));
     draw();
+    const bar = app.querySelector('.filter');
+    farmInfo().then(F => { if (F && bar.isConnected) bar.insertBefore(h('a', { class: 'btn main', href: '#/farm' }, '玩農場任務'), bar.lastChild); });
+  }
+
+  // ---------- 農場任務：遊戲在另一個私人庫，加密後一起放在有密碼的網頁裡 ----------
+  let farm = null;
+  const farmInfo = () => farm || (farm = vault ? vault.json('farm/data/fields.json').catch(() => null) : Promise.resolve(null));
+  async function playFarm(my) {
+    const F = await farmInfo();
+    if (my !== route) return;
+    if (!F) return stopPage('這裡沒有放遊戲', '請回主畫面。');
+    const [css, js] = await Promise.all(['farm/style.css', 'farm/game.js'].map(p => vault.data(p)));
+    if (my !== route) return;
+    const link = document.querySelector('link[rel=stylesheet]'), style = h('style', {}, new TextDecoder().decode(css)), root = h('div', { id: 'farm-root' });
+    link.disabled = true;                          // 兩邊的樣式同名，只留遊戲的
+    document.head.append(style);
+    document.body.replaceChildren(root);
+    document.title = '農場任務';
+    const u = URL.createObjectURL(new Blob([js], { type: 'text/javascript' }));
+    await new Promise((ok, no) => { const s = h('script', { src: u }); s.onload = ok; s.onerror = () => no(new Error('遊戲沒有載入完整')); document.head.append(s); });
+    URL.revokeObjectURL(u);
+    const back = () => { location.hash = '#/'; location.reload(); };
+    addEventListener('hashchange', () => location.reload());          // 按瀏覽器的上一頁也回得去
+    window.FarmGames.start(root, { data: vault.data, exit: back, map: p => { const m = /^data\/fields\/([^/]+)\/(.+)$/.exec(p), f = m && F.fields.find(x => x.id === m[1]); return f ? f.library + '/' + m[2] : 'farm/' + p; } });
   }
 
   // ---------- 碰撞檢查：把車的底面和障礙框做分離軸測試 ----------
@@ -507,6 +531,7 @@
       if (!catalog) catalog = await json('catalog.json');
       if (my !== route) return;
       if (!p) return home();
+      if (p === 'farm') { app.replaceChildren(h('p', { class: 'wait' }, '載入遊戲中…')); return await playFarm(my); }
       const e = catalog.assets.find(a => a.path === p);
       if (!e) return stopPage('找不到這個項目', '可能已經改名或移除。', h('a', { href: '#/' }, '回到全部'));
       app.replaceChildren(h('p', { class: 'wait' }, '載入中…'));
