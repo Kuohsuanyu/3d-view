@@ -7,7 +7,7 @@
   const hex = u => [...u].map(b => b.toString(16).padStart(2, '0')).join('');
   const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const el = (tag, attrs, ...kids) => { const e = document.createElement(tag); Object.entries(attrs || {}).forEach(([k, v]) => e.setAttribute(k, v)); e.append(...kids); return e; };
-  const Q = '?v=8b55866d';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
+  const Q = '?v=e35f2ac7';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
   class WrongKey extends Error {}
 
   /** 下載一個檔。20 秒沒有任何資料就重來，最多三次；邊收邊放進同一塊記憶體 */
@@ -121,7 +121,7 @@
     try {
       const r = await fetch('key.json', { cache: 'no-cache' });
       if (!r.ok) throw new Error('讀不到設定檔（' + r.status + '）');
-      const info = await r.json(), store = 'vault-' + location.pathname + info.salt;
+      const info = await r.json(), store = 'vault-' + info.salt;                 // 遊戲入口頁和展示頁共用，不用輸入兩次
       let kept = null;
       try { kept = sessionStorage.getItem(store); } catch (e) { /* 同上 */ }
       if (kept) {
