@@ -137,7 +137,7 @@
     let quiet = '';                              // 正在背景換成哪個版本
     const progress = p => {
       const n = p < .99 ? ' ' + Math.round(p * 100) + '%' : '，整理中…';
-      if (quiet && msg.hidden) tell(quiet + '載入中' + n); else say((text.dataset.t || '載入中') + n, p);
+      if (msg.hidden || !text.dataset.t) tell((quiet || '') + '載入中' + n, 4000); else say(text.dataset.t + n, p);      // 背景載入只用小提示，幾秒後自己收掉
     };
     const up = h('div', { class: 'tools up' }), down = h('div', { class: 'tools down' }), stage = h('div', { class: 'stage' }, up, down, msg);
     const side = h('aside', { class: 'side' });
@@ -208,7 +208,7 @@
       if (!soft) { pick.value = ver.id; text.dataset.t = '載入' + ver.name; say(text.dataset.t + '…', 0); }
       mark(ver === best);
       try {
-        if (!await v.show(shown(ver))) return false;
+        if (!await v.show(shown(ver))) return null;            // 又按了別的，由後面那次接手
         current = ver;
         pick.value = ver.id;
         setMode(ver);
@@ -220,7 +220,7 @@
         return true;
       } catch (e) {
         console.error(e);
-        if (my !== route || no !== turn) return false;
+        if (my !== route || no !== turn) return null;
         quiet = '';
         mark(false);
         if (what) tell(what + '沒有載完，請再按一次。', 7000); else if (soft) tell('高清版沒有載完，先用標準版。可以從左上角再選一次。', 7000); else say(ver.name + '載入失敗：' + e.message + ' 可以從左上角再選一次。');
@@ -298,7 +298,7 @@
       if (M.litter) choose(M.litter.name, [{ at: 0, name: '關' }, { at: 1, name: '鋪上' }], async n => {
         add.litter = !!n;
         if (flock) flock.litter = add.litter;
-        if (!await load(picked || (current || first).id, true, M.litter.name)) { add.litter = !n; throw new Error('墊料'); }
+        if (await load(picked || (phone || weak || failed ? first.id : best.id), true, M.litter.name) === false) { add.litter = !n; throw new Error('墊料'); }
       });
       if (M.tomato) {
         const F = M.tomato;
@@ -332,7 +332,7 @@
           outBtn.disabled = true;
           const ok = await load(picked || (phone || weak || failed ? first.id : best.id), true, s ? '外部環境' : '內部');
           outBtn.disabled = false;
-          if (!ok && out === s) { out = !s; press(outBtn, out); }
+          if (ok === false && out === s) { out = !s; press(outBtn, out); }
           else if (ok && s && phone) tell('外部環境比較大，建議用電腦看。', 5000);
         });
         outBtn.classList.add('out');
@@ -517,7 +517,7 @@
           let ver = C.preview.versions.find(x => x.place) || C.preview.versions[0];
           if (weak) ver = C.preview.versions.filter(x => x.layers[0].type === ver.layers[0].type).reduce((a, x) => x.mb < a.mb ? x : a, ver);
           const hang = (C.placement || {}).hang_m || 0, s = (hang && (area.hang || {})[C.id]) || area.spawn || [0, 0, 0], d2 = C.dimensions_m;
-          text.dataset.t = '載入' + C.name.zh;
+          if (!calm) text.dataset.t = '載入' + C.name.zh;
           if (calm) quiet = C.name.zh; else say(text.dataset.t + '…', 0);
           name = C.name.zh;
           wide = d2.width;
