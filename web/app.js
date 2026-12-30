@@ -171,8 +171,8 @@
     const phone = matchMedia('(pointer: coarse)').matches, O = V.outdoor || null;      // outdoor：另外載入的外部環境
     let out = false, picked = '';
     const sharp = ver => O && ver.id === V.default && !phone ? O.hd : O && O.lite;
-    const M = V.sim || null, add = { litter: false };      // sim：疊在實拍上的模擬東西（墊料、雞、番茄）
-    const shown = ver => layersOf(A, { layers: (out && !ver.outside ? ver.layers.filter(l => l.file !== O.replace).concat(sharp(ver)) : ver.layers).concat(add.litter && !ver.outside ? [{ type: 'splat', file: M.litter.file }] : []) });
+    const M = V.sim || null;      // sim：疊在實拍上的模擬東西（墊料、雞、番茄）
+    const shown = ver => layersOf(A, { layers: (out && !ver.outside ? ver.layers.filter(l => l.file !== O.replace).concat(sharp(ver)) : ver.layers) });
     A.dir = dir;
     const bar = h('b'), text = h('span', { role: 'status' }), msg = h('div', { class: 'msg' }, text, h('i', {}, bar));
     const say = (t, p) => { msg.hidden = !t; text.textContent = t || ''; bar.parentNode.hidden = p === undefined; bar.style.width = (p || 0) * 100 + '%'; };
@@ -332,7 +332,7 @@
           if (!X || my !== route) return;
           ground = G;
           flock = IvwFlock.create({ n, area: F.area, occupancy: (A.placement || {}).occupancy, ground: G, pans: G.pans });
-          flock.litter = spread || add.litter;
+          flock.litter = spread;
           const I = new Float32Array(flock.n * 4), J = new Float32Array(flock.n * 4);
           v.sim = dt => {
             flock.step(dt, people());
@@ -346,18 +346,12 @@
         });
       }
       if (M.litter) choose(M.litter.name, [{ at: 0, name: '關' }, { at: 1, name: '鋪上' }], async n => {
-        if (M.litter.mesh) {
-          if (n) tell('鋪墊料…');
-          const L = M.litter;
-          if (!await v.setGround(n ? { mesh: dir + L.mesh, color: new URL(dir + L.color, location.href).href, normal: new URL(dir + L.normal, location.href).href, tile: L.tile, cut: L.cut, area: L.area } : null)) return;
-          tell('');
-          if (flock) flock.litter = !!n;
-          spread = !!n;
-          return;
-        }
-        add.litter = !!n;
-        if (flock) flock.litter = add.litter;
-        if (await load(picked || (thrifty || weak || failed ? first.id : best.id), true, M.litter.name) === false) { add.litter = !n; throw new Error('墊料'); }
+        const L = M.litter;
+        if (n) tell('鋪墊料…');
+        if (!await v.setGround(n ? { mesh: dir + L.mesh, color: new URL(dir + L.color, location.href).href, normal: new URL(dir + L.normal, location.href).href, tile: L.tile, cut: L.cut, area: L.area } : null)) return;
+        tell('');
+        spread = !!n;
+        if (flock) flock.litter = spread;
       });
       if (M.tomato) {
         const F = M.tomato;
@@ -476,7 +470,7 @@
         if (my !== route) return;
         if (instant) await watch('這台裝置比較慢，改用標準版。左上角可以改選高清。'); else if (safe) await upgrade();
         if (my !== route || thrifty) return;
-        const S = M ? [...(M.flock ? M.flock.files : []), ...(M.tomato ? M.tomato.files : []), ...(M.litter && M.litter.mesh ? [M.litter.mesh] : []), ...(M.litter && M.litter.file ? [M.litter.file] : [])] : [];      // 開關要用的檔也先載好，按下去就有
+        const S = M ? [...(M.flock ? M.flock.files : []), ...(M.tomato ? M.tomato.files : []), ...(M.litter ? [M.litter.mesh, M.litter.color, M.litter.normal] : [])] : [];      // 開關要用的檔也先載好，按下去就有
         ahead.add(need(A, entry.path, S.map(file => ({ file }))));
         if (V.run) ahead.add(need(A, entry.path, [V.run]));
         for (const f of M ? [M.flock && M.flock.ground, M.tomato && M.tomato.rows] : []) if (f) json(dir + f).catch(() => {});

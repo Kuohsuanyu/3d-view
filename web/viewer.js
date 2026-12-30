@@ -137,6 +137,8 @@ void main(){const mat2 R=mat2(.8,.6,-.6,.8);vec2 u=wp.xy/tile,w=R*u*.94+vec2(.37
 vec3 a=texture(X,u).rgb,b=texture(X,w).rgb,m=texture(Y,u).xyz*2.-1.,q=texture(Y,w).xyz*2.-1.;q.xy=q.xy*R;
 float k=smoothstep(.38,.62,n2(wp.xy*2.3)*.7+n2(wp.xy*7.1)*.3+.35*(b.g-a.g));      // 亮的那片蓋在上面，交界跟著粗糠的形狀走
 vec3 t=mix(a,b,k),d=mix(m,q,k),n=normalize(nn),v=normalize(eye-wp);n=normalize(vec3(n.xy+d.xy*.9,max(n.z*d.z,.05)));
+// 站遠一點，單片粗糠比一個畫素還小，會變得像沙。遠處補上放大的明暗，看起來是一堆一堆的粗糠
+float z=length(eye-wp),e=texture(X,u*.31+.2).g,g=texture(X,w*.13).g,A=max(textureLod(X,u,9.).g,.05);t*=mix(1.,clamp(1.+(e/A-1.)*1.1+(g/A-1.)*.7,.45,1.7),smoothstep(.8,3.2,z)*.75);
 float l=.52+.50*max(dot(n,normalize(vec3(.30,-.22,.93))),0.)+.10*max(dot(n,v),0.);
 o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
 
