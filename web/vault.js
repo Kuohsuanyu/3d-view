@@ -7,18 +7,19 @@
   const hex = u => [...u].map(b => b.toString(16).padStart(2, '0')).join('');
   const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const el = (tag, attrs, ...kids) => { const e = document.createElement(tag); Object.entries(attrs || {}).forEach(([k, v]) => e.setAttribute(k, v)); e.append(...kids); return e; };
-  const Q = '?v=4786ff02';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
+  const Q = '?v=1340b2a8';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
   class WrongKey extends Error {}
 
   /** 下載一個檔。20 秒沒有任何資料就重來，最多三次；邊收邊放進同一塊記憶體 */
-  async function pull(file, onProgress) {
+  async function pull(file, onProgress, quit) {
     for (let n = 1; ; n++) {
-      const stop = new AbortController();
+      const stop = new AbortController(), end = () => stop.abort();
+      if (quit) { if (quit.aborted) throw new Error('已取消'); quit.addEventListener('abort', end); }      // 預先載入的檔，離開就不用再下載
       let t = 0;
       const alive = () => { clearTimeout(t); t = setTimeout(() => stop.abort(), 20000); };
       try {
         alive();
-        const r = await fetch(file, { cache: 'no-cache', signal: stop.signal });
+        const r = await fetch(file, { cache: 'no-cache', signal: stop.signal, priority: quit ? 'low' : 'auto' });
         if (r.status === 404) throw new WrongKey('找不到檔案');
         if (!r.ok) throw new Error('下載失敗（' + r.status + '）');
         const total = +r.headers.get('Content-Length') || 0;
@@ -37,11 +38,11 @@
         if (onProgress) onProgress(1, at);
         return u.subarray(0, at);
       } catch (e) {
-        if (e instanceof WrongKey) throw e;
+        if (e instanceof WrongKey || quit && quit.aborted) throw e;
         if (n >= 3) throw stop.signal.aborted ? new Error('網路沒有回應，請確認網路後再試。') : e;
         clearTimeout(t);
         await new Promise(ok => setTimeout(ok, 700 * n));
-      } finally { clearTimeout(t); }
+      } finally { clearTimeout(t); if (quit) quit.removeEventListener('abort', end); }
     }
   }
 
@@ -59,9 +60,9 @@
     const base = new URL('.', location.href), pictures = new Map();
     const rel = u => decodeURIComponent(new URL(u, location.href).pathname.slice(base.pathname.length));
 
-    async function read(url, onProgress) {
+    async function read(url, onProgress, quit) {
       const path = rel(url), id = hex(new Uint8Array(await S.sign('HMAC', nam, enc.encode(path))).subarray(0, 16));
-      const u = await pull('d/' + id + '.bin', onProgress);
+      const u = await pull('d/' + id + '.bin', onProgress, quit);
       if (u.length < 64) throw new Error('下載中斷，請再試一次');
       const body = u.subarray(0, u.length - 32), digest = new Uint8Array(await S.digest('SHA-256', body)), name = enc.encode(path);
       const seal = new Uint8Array(32 + name.length);

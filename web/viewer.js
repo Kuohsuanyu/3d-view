@@ -1,5 +1,5 @@
 /* 3D 檢視器（WebGL2，沒有用任何外部函式庫）。
-   能同時畫：高斯潑濺、上色網格、貼圖網格，以及一台可以在場域裡拖動的車。 */
+   能同時畫：高斯潑濺、上色網格、貼圖網格，以及一台可以在場域裡開的車。 */
 'use strict';
 
 const Viewer = (() => {
@@ -27,13 +27,13 @@ vec3 dye(int id,vec3 p){          // 這個零件在這一點的漆色。圖案�
 
   const SPLAT_VS = `#version 300 es
 precision highp float;precision highp int;precision highp usampler2D;
-uniform usampler2D T0,T1;uniform mat4 V;uniform vec2 F,S;uniform vec4 O,clipR;uniform float clipZ;
+uniform usampler2D T0,T1;uniform mat4 V;uniform vec2 F,S;uniform vec4 O,clipR,lowR;uniform float clipZ,lowZ;
 uniform vec4 PC[32];uniform vec3 PQ[96];uniform vec2 PK[32];uniform vec3 G,LF[2];in vec2 q;in uint i;out vec4 vc;out vec2 vp;
 ${DYE}
 void main(){
   bool car=(i&0x80000000u)!=0u;uint k=i&0x7fffffffu;ivec2 a=ivec2(int(k&1023u)*2,int(k>>10));
   uvec4 A,B;if(car){A=texelFetch(T1,a,0);B=texelFetch(T1,a+ivec2(1,0),0);}else{A=texelFetch(T0,a,0);B=texelFetch(T0,a+ivec2(1,0),0);}
-  vec3 p=uintBitsToFloat(A.xyz);gl_Position=vec4(0,0,2,1);if(!car&&(p.z>clipZ||p.x<clipR.x||p.y<clipR.y||p.x>clipR.z||p.y>clipR.w))return;
+  vec3 p=uintBitsToFloat(A.xyz);gl_Position=vec4(0,0,2,1);if(!car&&(p.z>clipZ||p.x<clipR.x||p.y<clipR.y||p.x>clipR.z||p.y>clipR.w||(p.z<lowZ&&p.x>lowR.x&&p.y>lowR.y&&p.x<lowR.z&&p.y<lowR.w)))return;
   vec2 u=unpackHalf2x16(B.x),v=unpackHalf2x16(B.y),w=unpackHalf2x16(B.z);
   mat3 C=mat3(u.x,u.y,v.x,u.y,v.y,w.x,v.x,w.x,w.y)/1e4*exp2(2.*float(B.w>>8));mat3 R=mat3(V);
   int id=int(B.w&31u);
@@ -125,6 +125,21 @@ vec3 n=normalize(nn),v=normalize(eye-wp),b=vc.rgb*vc.rgb;float q=max(dot(n,v),0.
 vec3 c=b*(mix(.22,.80,u)+.16*q);c+=gloss*(pow(max(dot(n,normalize(v+vec3(.1,.15,1.))),0.),60.)*.5+pow(1.-q,4.)*.10*u);
 o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
 
+  // 鋪在地上的東西（模擬墊料）：起伏的網格，貼一張可以重複的材質；兩個角度的貼圖混著用，看不出重複
+  const GROUND_VS = `#version 300 es
+precision highp float;uniform mat4 V;uniform vec2 F,S;in vec3 p,n0;in vec4 c;out vec4 vc;out vec3 wp,nn;${PROJ}
+void main(){wp=p;nn=n0;vc=c;gl_Position=proj((V*vec4(p,1.)).xyz);}`;
+  const GROUND_FS = `#version 300 es
+precision highp float;uniform sampler2D X,Y;uniform vec3 eye;uniform float tile;in vec4 vc;in vec3 wp,nn;out vec4 o;
+float h2(vec2 a){vec3 k=fract(vec3(a.xyx)*.1031);k+=dot(k,k.yzx+33.33);return fract((k.x+k.y)*k.z);}
+float n2(vec2 a){vec2 k=floor(a),f=fract(a);f=f*f*(3.-2.*f);return mix(mix(h2(k),h2(k+vec2(1,0)),f.x),mix(h2(k+vec2(0,1)),h2(k+vec2(1,1)),f.x),f.y);}
+void main(){const mat2 R=mat2(.8,.6,-.6,.8);vec2 u=wp.xy/tile,w=R*u*.94+vec2(.37,.71);
+vec3 a=texture(X,u).rgb,b=texture(X,w).rgb,m=texture(Y,u).xyz*2.-1.,q=texture(Y,w).xyz*2.-1.;q.xy=q.xy*R;
+float k=smoothstep(.38,.62,n2(wp.xy*2.3)*.7+n2(wp.xy*7.1)*.3+.35*(b.g-a.g));      // 亮的那片蓋在上面，交界跟著粗糠的形狀走
+vec3 t=mix(a,b,k),d=mix(m,q,k),n=normalize(nn),v=normalize(eye-wp);n=normalize(vec3(n.xy+d.xy*.9,max(n.z*d.z,.05)));
+float l=.52+.50*max(dot(n,normalize(vec3(.30,-.22,.93))),0.)+.10*max(dot(n,v),0.);
+o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
+
   return class {
     constructor(box, opts) {
       this.box = box;
@@ -143,7 +158,9 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
       this.PS = this.prog(SPLAT_VS, SPLAT_FS);
       this.PM = this.prog(MESH_VS, MESH_FS);
       this.PB = this.prog(SKY_VS, SKY_FS);
-      this.PC = null;               // 用到模擬的東西時才編譯
+      this.PC = this.PG = null;     // 用到模擬的東西時才編譯
+      this.floor = null;            // 鋪在地上的墊料
+      this.floorNo = 0;
       this.crowds = {};
       this.sim = null;              // 每隔一小段時間呼叫一次，讓模擬的東西動
       this.sky = false;             // 戶外：掃描沒拍到的天空補成藍天
@@ -152,6 +169,8 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
       this.limit = { near: .3, far: 60 };
       this.slots = [null, null];
       this.main = [];               // 主體的網格
+      this.at0 = [0, 0, 0, 0];      // 主體的位置，運作模式會讓它來回走
+      this.extra = [];              // 運作模式的滑軌
       this.car = null;              // {pose:[x,y,z,yaw], box, meshes:[], splat:bool}
       this.clip = null;
       this.inside = null;           // [x0,y0,z0,x1,y1,z1]：有設定時人只能在這個範圍裡走
@@ -246,7 +265,7 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
       return t;
     }
 
-    async imageTex(url) {
+    async imageTex(url, tiled) {
       const gl = this.gl, vault = window.IvwVault;
       if (vault) url = await vault.picture(url);
       return new Promise((ok, no) => {
@@ -255,11 +274,13 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
           const t = gl.createTexture();
           gl.bindTexture(gl.TEXTURE_2D, t);
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          const wrap = tiled ? gl.REPEAT : gl.CLAMP_TO_EDGE, X = tiled && gl.getExtension('EXT_texture_filter_anisotropic');
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+          if (X) gl.texParameterf(gl.TEXTURE_2D, X.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(X.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));      // 斜著看遠處才不會糊
           gl.generateMipmap(gl.TEXTURE_2D);
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 3);
+          if (!tiled) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 3);
           ok(t);
         };
         im.onerror = () => no(new Error('貼圖載入失敗'));
@@ -301,9 +322,11 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
         const id = ++this.jobId;
         const vault = window.IvwVault, job = { ok, no, p: 0, w: 1 };
         this.jobs.set(id, job);
-        if (!vault) return this.worker.postMessage({ cmd, url: new URL(url, location.href).href, id });
+        const seen = (p, w) => { job.p = p; job.w = w || 1; this.progress(); }, early = this.o.ahead && this.o.ahead(url, seen);      // 首頁就先下載好的檔
+        if (!vault && !early) return this.worker.postMessage({ cmd, url: new URL(url, location.href).href, id });
         // 有密碼的展示網頁：先下載解密，再直接交給背景工作，不留第二份
-        vault.data(url, (p, w) => { job.p = p; job.w = w || 1; this.progress(); }).then(data => {
+        const plain = () => vault ? vault.data(url, seen) : fetch(url).then(r => { if (!r.ok) throw new Error('找不到檔案（' + r.status + '）'); return r.arrayBuffer(); });
+        (early ? early.catch(plain) : plain()).then(data => {
           if (!this.dead) this.worker.postMessage({ cmd, data, id }, [data]);
         }).catch(e => { this.jobs.delete(id); if (!this.jobs.size) this.got = 0; no(e); });
       });
@@ -387,13 +410,13 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
     }
 
     /** 放一台車進來。box：[x0,y0,z0,x1,y1,z1]，pose：[x,y,z,角度]，hang：吊著的車，最低點離地幾公尺（停在地上是 0） */
-    async placeCar(layers, box, pose, hang = 0) {
+    async placeCar(layers, box, pose, hang = 0, eyes = null) {
       this.carToken = (this.carToken || 0) + 1;
       const t = this.carToken, L = await Promise.all(layers.map(l => this.layer(l)));
       if (t !== this.carToken || this.dead) { L.forEach(l => l.mesh && this.freeMesh(l.mesh)); return false; }
       this.dropCar();
       this.setSlot(1, this.parts(L));
-      this.car = { pose: [...pose], box, hang, meshes: L.filter(l => l.mesh).map(l => l.mesh) };
+      this.car = { pose: [...pose], box, hang, eyes, meshes: L.filter(l => l.mesh).map(l => l.mesh) };
       this.touch();
       return true;
     }
@@ -457,6 +480,38 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
       this.dirty = true;
     }
 
+    /** 主體旁邊加一個不會動的網格（運作模式的滑軌）；null＝拿掉 */
+    async setExtra(file) {
+      const no = this.extraNo = (this.extraNo || 0) + 1, L = file ? [(await this.layer({ type: 'mesh', file })).mesh] : [];
+      if (this.dead || no !== this.extraNo) { L.forEach(m => this.freeMesh(m)); return false; }
+      this.extra.forEach(m => this.freeMesh(m));
+      this.extra = L;
+      this.dirty = true;
+      return true;
+    }
+
+    /** 鋪上墊料。o：{ mesh, color, normal, tile 一張貼圖幾公尺, cut 這個高度以下的實拍地面不畫, area }；null＝收掉 */
+    async setGround(o) {
+      const no = ++this.floorNo, gl = this.gl, A = gl.ARRAY_BUFFER;
+      const free = T => { T.bufs.forEach(b => gl.deleteBuffer(b)); if (T.vao) gl.deleteVertexArray(T.vao); gl.deleteTexture(T.color); gl.deleteTexture(T.normal); };
+      let next = null;
+      if (o) {
+        const [r, color, normal] = await Promise.all([this.ask('mesh', o.mesh), this.imageTex(o.color, true), this.imageTex(o.normal, true)]);
+        next = { color, normal, tile: o.tile, cut: o.cut, area: o.area, count: r.idx.length, bufs: [], vao: gl.createVertexArray() };
+        if (this.dead || no !== this.floorNo) { free(next); return false; }
+        this.PG = this.PG || this.prog(GROUND_VS, GROUND_FS);
+        gl.bindVertexArray(next.vao);
+        next.bufs.push(this.buf(A, r.P, 0, 3, gl.FLOAT), this.buf(A, r.col, 1, 4, gl.UNSIGNED_BYTE, true), this.buf(A, this.constructor.normals(r.P, r.idx), 3, 3, gl.BYTE, true));
+        gl.vertexAttribPointer(3, 3, gl.BYTE, true, 4, 0);
+        next.bufs.push(this.buf(gl.ELEMENT_ARRAY_BUFFER, r.idx));
+        gl.bindVertexArray(null);
+      }
+      if (this.floor) free(this.floor);
+      this.floor = next;
+      this.dirty = true;
+      return true;
+    }
+
     /** 連畫 30 格，回傳一格要幾毫秒（中位數）。用來判斷這台裝置跑不跑得動更清楚的版本 */
     pace() { return new Promise(ok => { this.test = { ok, g: [] }; }); }
 
@@ -494,15 +549,46 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
     }
 
     // ---------- 開車 ----------
-    setFollow(on) {
+    /** 這台車可以用的鏡頭。吊在軌道上的車不看車尾，改看前方和往下 */
+    get views() {
+      const c = this.car;
+      if (!c) return [];
+      return c.hang ? [['front', '前方'], ...(c.eyes && c.eyes.down ? [['down', '往下看']] : []), ['side', '斜側面']] : [['back', '車後'], ['front', '前方'], ['side', '斜側面']];
+    }
+
+    setFollow(on, view) {
       if (on && !this.car) return;
+      const was = this.follow;
       if (on) {
         this.stop();
-        this.follow = { az: 0, el: this.car.s === undefined ? .5 : -.12, dist: (this.car.box[3] - this.car.box[0]) * 1.7 + (this.car.s === undefined ? 1.2 : .9) };      // 吊著的車從稍低的地方看，才看得到滑軌
-      } else this.follow = null;
+        const c = this.car, B = c.box, L = B[3] - B[0], up = !!c.hang, all = this.views.map(v => v[0]), name = all.includes(view) ? view : all.includes(c.view) ? c.view : all[0];
+        c.view = name;
+        const F = this.follow = { name, az: 0, el: .5, dist: L * 1.7 + 1.2, zoom: 1, eye: null };
+        if (name === 'front') { F.eye = c.eyes && c.eyes.front || [B[3] + .03, (B[1] + B[4]) / 2, B[2] + (B[5] - B[2]) * .85]; F.el = up ? .20 : .08; }
+        if (name === 'down') { F.eye = c.eyes.down; F.el = 1.45; }
+        if (name === 'side') {                       // 從斜前方看，選場地中間那一側，才不會貼著牆
+          const G = this.inside || this.area && [this.area[0], this.area[1], 0, this.area[2], this.area[3], 0];
+          const off = k => { const a = c.pose[3] + Math.PI + k; return G ? Math.hypot(c.pose[0] + Math.cos(a) * 2 - (G[0] + G[3]) / 2, (c.pose[1] + Math.sin(a) * 2 - (G[1] + G[4]) / 2) * 4) : 0; };
+          F.az = off(2.05) <= off(-2.05) ? 2.05 : -2.05;
+          F.el = up ? -.10 : .38;
+          F.dist = L * 1.6 + (up ? 1.1 : 1.3);
+        }
+      } else {
+        this.follow = null;
+        if (was && this.inside) {                    // 下車走路：回到眼睛的高度、往前看
+          const p = this.pos, { e } = this.cam();
+          e[2] = clamp(1.6, this.inside[2], this.inside[5]);
+          p.el = clamp(p.el, -.2, .2);
+          p.dist = 3;
+          const { z } = this.cam();
+          p.tg = e.map((v, i) => v + z[i] * p.dist);
+        }
+      }
       this.dirty = true;
       if (this.o.onFollow) this.o.onFollow(!!this.follow);
     }
+
+    nextView() { const all = this.views.map(v => v[0]); if (this.follow) this.setFollow(true, all[(all.indexOf(this.follow.name) + 1) % all.length]); }
 
     /** 每格處理一次按住的鍵和搖桿：跟車時開車，室內走路，其他時候環繞 */
     manual(dt) {
@@ -558,17 +644,6 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
       this.touch();
     }
 
-    /** 滑軌上離這個位置最近的地方 */
-    railNear(x, y) {
-      const { path: P, at } = this.rail;
-      let best = 0, d = 1e9;
-      for (let i = 1; i < P.length; i++) {
-        const u = P[i][0] - P[i - 1][0], v = P[i][1] - P[i - 1][1], L = at[i] - at[i - 1], k = clamp(((x - P[i - 1][0]) * u + (y - P[i - 1][1]) * v) / (L * L), 0, 1), m = Math.hypot(P[i - 1][0] + u * k - x, P[i - 1][1] + v * k - y);
-        if (m < d) { d = m; best = at[i - 1] + L * k; }
-      }
-      return best;
-    }
-
     drive(dt, f, t) {
       if (!f && !t) return;
       if (this.car.s !== undefined) {                   // 吊在滑軌上：只能前進後退
@@ -586,8 +661,16 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
       if (this.o.onCar) this.o.onCar();
     }
 
-    /** 鏡頭跟在車後面；室內時不會退到牆外，太近就抬高 */
+    /** 鏡頭跟著車。eye：裝在車上往外看；其他是在車子外面跟著，室內時不會退到牆外，太近就抬高 */
     chase(dt) {
+      if (this.follow.eye) {
+        const { pose: o } = this.car, F = this.follow, q = F.eye, cs = Math.cos(o[3]), sn = Math.sin(o[3]), old = this.pos, az = o[3] + F.az + Math.PI, d = 1.5, ce = Math.cos(F.el);
+        const at = [o[0] + cs * q[0] - sn * q[1], o[1] + sn * q[0] + cs * q[1], o[2] + q[2]], tg = [at[0] - d * ce * Math.cos(az), at[1] - d * ce * Math.sin(az), at[2] - d * Math.sin(F.el)];
+        if (Math.abs(old.az - az) + Math.abs(old.el - F.el) + Math.abs(old.dist - d) + Math.hypot(...tg.map((v, i) => v - old.tg[i])) < 1e-5) return;
+        this.pos = { az, el: F.el, dist: d, tg };
+        this.dirty = true;
+        return;
+      }
       const c = this.car, F = this.follow, p = this.pos, a = c.pose[3] + Math.PI + F.az, B = this.inside, near = Math.cos(F.el) * F.dist;
       const at = [c.pose[0], c.pose[1], c.pose[2] + c.box[5] * .6], e = [at[0] + Math.cos(a) * near, at[1] + Math.sin(a) * near, at[2] + Math.sin(F.el) * F.dist];
       if (B) {
@@ -606,7 +689,7 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
       this.dirty = true;
     }
 
-    focal(w, h) { return Math.min(w, h * (this.tight && !this.inside ? 1.25 : 1.5)) * (this.inside ? .72 : 1.15); }   // 室內用比較廣的鏡頭
+    focal(w, h) { return Math.min(w, h * (this.tight && !this.inside ? 1.25 : 1.5)) * (this.inside ? .72 : 1.15) * (this.follow && this.follow.eye ? this.follow.zoom : 1); }   // 室內用比較廣的鏡頭
 
     /** 扣掉被蓋住的邊以後，畫面中心在哪裡、焦距多少。r：一個 CSS 像素等於幾個畫布像素 */
     lens(w, h, r) {
@@ -643,20 +726,7 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
       this.keep();
     }
 
-    ground(px, py, height) {       // 畫面上的點 → 地面座標
-      const { f, cx, cy } = this.lens(this.cv.clientWidth, this.cv.clientHeight, 1), { e, x, y, z } = this.cam();
-      const a = (px - cx) / f, b = (py - cy) / f, d = [0, 1, 2].map(i => z[i] + a * x[i] + b * y[i]), k = (height - e[2]) / d[2];
-      return k > 0 && k < 200 ? [e[0] + k * d[0], e[1] + k * d[1]] : null;
-    }
-
-    onCar(q, pad) {
-      if (!q || !this.car) return false;
-      const { pose: p, box: b } = this.car, c = Math.cos(p[3]), s = Math.sin(p[3]), dx = q[0] - p[0], dy = q[1] - p[1];
-      const x = c * dx + s * dy, y = -s * dx + c * dy;
-      return x > b[0] - pad && x < b[3] + pad && y > b[1] - pad && y < b[4] + pad;
-    }
-
-    zoomCar(k) { this.follow.dist = clamp(this.follow.dist * k, 1.2, 9); }
+    zoomCar(k) { const F = this.follow; if (F.eye) F.zoom = clamp(F.zoom / k, .7, 3); else F.dist = clamp(F.dist * k, 1.2, 9); this.dirty = true; }
 
     pan(dx, dy) {
       const { x, y } = this.cam(), k = (this.inside ? 3 : this.pos.dist) / this.lens(this.cv.clientWidth, this.cv.clientHeight, 1).f;
@@ -735,7 +805,7 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
 
     controls() {
       const c = this.cv, pt = new Map();
-      let pd = 0, drag = null;
+      let pd = 0;
       const at = e => { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
       c.addEventListener('contextmenu', e => e.preventDefault());
       c.addEventListener('pointerdown', e => {
@@ -743,18 +813,10 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
         pt.set(e.pointerId, at(e));
         this.stop();
         pd = 0;
-        drag = null;
-        if (this.car && pt.size === 1 && e.button === 0 && !e.shiftKey) {
-          const h = this.car.pose[2] + this.car.box[5] * .5, g = this.ground(...at(e), h);
-          if (this.onCar(g, .12)) drag = { h, off: [this.car.pose[0] - g[0], this.car.pose[1] - g[1]] };
-        }
       });
       c.addEventListener('pointermove', e => {
         const o = pt.get(e.pointerId), n = at(e);
-        if (!o) {
-          if (this.car && e.pointerType === 'mouse') c.style.cursor = this.onCar(this.ground(...n, this.car.pose[2] + this.car.box[5] * .5), .12) ? 'move' : '';
-          return;
-        }
+        if (!o) return;
         pt.set(e.pointerId, n);
         const dx = n[0] - o[0], dy = n[1] - o[1];
         if (pt.size === 2) {
@@ -763,17 +825,17 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
           else if (pd && this.inside) this.step(Math.log(d / pd) * 4, 0);
           else if (pd) this.pos.dist *= pd / d;
           pd = d;
-          drag = null;
           if (!this.follow) this.pan(dx * .5, dy * .5);
-        } else if (drag) {
-          const g = this.ground(...n, drag.h);
-          if (g) { if (this.car.s !== undefined) this.toRail(this.railNear(g[0] + drag.off[0], g[1] + drag.off[1])); else { this.car.pose[0] = g[0] + drag.off[0]; this.car.pose[1] = g[1] + drag.off[1]; } this.touch(); if (this.o.onCar) this.o.onCar(); }
-        } else if (this.follow) { this.follow.az -= dx * .006; this.follow.el = clamp(this.follow.el + dy * .005, .08, 1.35); }
+        } else if (this.follow) {                // 開車時拖曳只改變看的方向，不會動到車
+          const F = this.follow, k = e.pointerType === 'touch' ? -1 : 1;
+          if (F.eye) { F.az += k * dx * .0045; F.el = clamp(F.el - k * dy * .004, -.9, 1.5); }
+          else { F.az -= dx * .006; F.el = clamp(F.el + dy * .005, this.car.hang ? -.9 : .03, 1.35); }
+        }
         else if (e.buttons & 6 || e.shiftKey) this.pan(dx, dy);
         else if (this.inside) { const s = e.pointerType === 'touch' ? -1 : 1; this.look(s * dx * .0045, -s * dy * .004); }   // 手機往哪邊滑就往哪邊看
         else { this.pos.az -= dx * .006; this.pos.el += dy * .005; this.keep(); }
       });
-      for (const t of ['pointerup', 'pointercancel']) c.addEventListener(t, e => { pt.delete(e.pointerId); pd = 0; drag = null; });
+      for (const t of ['pointerup', 'pointercancel']) c.addEventListener(t, e => { pt.delete(e.pointerId); pd = 0; });
       c.addEventListener('wheel', e => {
         e.preventDefault();
         this.stop();
@@ -788,6 +850,7 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
       this.keyDown = e => {
         const k = e.key.toLowerCase(), zoom = { '+': .9, '=': .9, '-': 1.11 }[k];
         if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA|VIDEO)$/.test(e.target.tagName)) return;
+        if (k === 'c' && this.follow && !e.repeat) return this.nextView();       // C：換鏡頭
         if (!zoom && !MOVE.includes(k)) return;
         if (this.box.getBoundingClientRect().bottom < 160) return;      // 已經捲到下面看資料，方向鍵留給捲動
         e.preventDefault();
@@ -960,10 +1023,28 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
           gl.drawElements(gl.TRIANGLES, g.count, gl.UNSIGNED_INT, g.start * 4);
         });
       });
-      pass(this.main, zero, false);
+      pass(this.main, this.at0, false);
+      pass(this.extra, zero, false);
+      const T = this.floor;
+      if (T) {
+        u = use(this.PG);
+        gl.uniform3fv(u.eye, e);
+        gl.uniform1f(u.tile, T.tile);
+        gl.uniform1i(u.X, 0);
+        gl.uniform1i(u.Y, 1);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, T.normal);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, T.color);
+        gl.bindVertexArray(T.vao);
+        gl.drawElements(gl.TRIANGLES, T.count, gl.UNSIGNED_INT, 0);
+        u = use(this.PM);
+        gl.uniform3fv(u.eye, e);
+        gl.bindTexture(gl.TEXTURE_2D, this.white);
+      }
       const sb = this.car && this.main.length ? this.car.box : this.shadow;
       if (sb && e[2] > .02) {        // 腳下的影子
-        const s = this.car && this.main.length ? this.car.pose : zero, q = .3, g = .012;
+        const s = this.car && this.main.length ? this.car.pose : zero, q = .3, g = T ? T.cut + .05 : .012;
         gl.uniform1f(u.mode, 3);
         gl.uniform4f(u.O, s[0], s[1], s[2] - (s === zero ? 0 : this.car.hang), s[3]);
         gl.bindVertexArray(this.quad);
@@ -987,6 +1068,8 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
         gl.uniform1i(u.T1, 1);
         [0, 1].forEach(k => { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(gl.TEXTURE_2D, this.slots[k] ? this.slots[k].tex : this.blank); });
         gl.uniform4fv(u.O, this.car ? this.car.pose : zero);
+        gl.uniform1f(u.lowZ, T ? T.cut : -1e6);            // 被墊料蓋住的地面不畫，才不會透上來
+        gl.uniform4fv(u.lowR, T && T.area || zero);
         const pc = new Float32Array(128), pq = new Float32Array(288), pk = new Float32Array(64).fill(1), R = this.recolor, { ref, lum } = this.slots[0] || {};
         if (R && ref) for (const [id, c] of Object.entries(this.colors)) { const k = R.kind[id] || 0; pc.set([...c.set[0], c.mode], id * 4); c.set.slice(1).forEach((x, n) => pq.set(x, id * 9 + n * 3)); pk.set([k, k === 1 || k === 2 ? ref[id] : lum[id]], id * 2); }
         const X = this.dimBox || [-1, 0, 0, 1], len = X[3] - X[0];
@@ -1009,7 +1092,7 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
       gl.uniform3fv(u.eye, e);
       gl.bindTexture(gl.TEXTURE_2D, this.white);   // 0 號還綁著整數貼圖，不換掉會畫不出來
       gl.depthMask(false);
-      pass(this.main, zero, true);
+      pass(this.main, this.at0, true);
       if (this.car) pass(this.car.meshes.filter(clean), this.car.pose, true);
       gl.depthMask(true);
       gl.bindVertexArray(null);
@@ -1031,7 +1114,7 @@ o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
         c.fillStyle = '#1d2126';
         c.fillText(t, cx, cy);
       };
-      if (this.car && this.carState) {
+      if (this.car && this.carState && !(this.follow && this.follow.eye)) {
         const { pose: p, box: b } = this.car, cs = Math.cos(p[3]), sn = Math.sin(p[3]), g = p[2] - this.car.hang + .02, col = this.carState.hit ? '#c8102e' : '#0b7a4b';
         const q = [[b[0], b[1]], [b[3], b[1]], [b[3], b[4]], [b[0], b[4]]].map(([a, d]) => [p[0] + cs * a - sn * d, p[1] + sn * a + cs * d, g]);
         q.forEach((a, i) => line(a, q[(i + 1) % 4], col, 2.5));

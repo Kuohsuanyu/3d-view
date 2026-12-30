@@ -24,7 +24,52 @@
   const dimText = d => [d.length, d.width, d.height].every(v => v < 3)
     ? [d.length, d.width, d.height].map(v => Math.round(v * 100)).join(' × ') + ' 公分'
     : [d.length, d.width, d.height].map(v => +v.toFixed(2)).join(' × ') + ' 公尺';
-  const json = async u => { if (vault) return vault.json(u); const r = await fetch(u, { cache: 'no-cache' }); if (!r.ok) throw new Error('讀不到 ' + u + '（' + r.status + '）'); return r.json(); };
+  const fetchJson = async u => { if (vault) return vault.json(u); const r = await fetch(u, { cache: 'no-cache' }); if (!r.ok) throw new Error('讀不到 ' + u + '（' + r.status + '）'); return r.json(); };
+  const known = new Map();                      // 讀過的說明檔留著，同一次瀏覽不用再抓
+  const json = u => { if (!known.has(u)) { const p = fetchJson(u); known.set(u, p); p.catch(() => known.delete(u)); } return known.get(u); };
+
+  // ---------- 預先載入：在首頁就先下載，點進去時大多已經好了。只放在記憶體，進了別的項目或離開網頁就清掉 ----------
+  const net = navigator.connection || {}, thrifty = !!net.saveData || net.type === 'cellular' || /2g|3g/.test(net.effectiveType || '');      // 行動網路或很慢：只先載標準版
+  const handy = matchMedia('(pointer: coarse)').matches;
+  const ahead = (() => {
+    const LIMIT = (thrifty || handy ? 60 : (navigator.deviceMemory || 8) < 8 ? 120 : 280) * 1e6, box = new Map(), key = u => new URL(u, location.href).href;
+    let todo = [], busy = 0;
+    const next = () => {
+      while (busy < 2 && todo.length) {
+        const x = { ...todo.shift(), p: 0, stop: new AbortController(), on: null }, k = key(x.url);
+        if (box.has(k) || [...box.values()].reduce((a, y) => a + y.bytes, x.bytes) > LIMIT) continue;
+        busy++;
+        box.set(k, x);
+        x.job = vault ? vault.data(x.url, (p, w) => { x.p = p; if (w) x.bytes = w; if (x.on) x.on(p, x.bytes); }, x.stop.signal) : fetch(x.url, { signal: x.stop.signal, priority: 'low' }).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); });
+        x.job.then(() => { x.done = true; }, () => { if (box.get(k) === x) box.delete(k); }).then(() => { busy--; next(); });
+      }
+    };
+    return {
+      /** 排隊下載。L：[{ url, bytes, of 屬於哪個項目 }]，soon＝排到最前面 */
+      add(L, soon) { L = L.filter(x => !box.has(key(x.url))); const k = new Set(L.map(x => x.url)); todo = todo.filter(x => !k.has(x.url)); todo = soon ? L.concat(todo) : todo.concat(L); next(); },
+      first(of) { todo = todo.filter(x => x.of === of).concat(todo.filter(x => x.of !== of)); },
+      /** 拿走一個檔（還在下載就接著等）；沒有就回傳 null */
+      take(url, on) { const k = key(url), x = box.get(k); if (!x) return null; box.delete(k); x.on = on; if (on) on(x.p, x.bytes); return x.job; },
+      ready: url => !!(box.get(key(url)) || {}).done,
+      /** 只留這些項目的，其他停止下載並清掉 */
+      only(...of) { todo = todo.filter(x => of.includes(x.of)); for (const [k, x] of box) if (!of.includes(x.of)) { box.delete(k); if (!x.done) x.stop.abort(); } }
+    };
+  })();
+  addEventListener('pagehide', () => ahead.only());
+  const bestOf = V => V.versions.find(x => x.id === V.default) || V.versions[0];
+  const safeOf = V => { const b = bestOf(V); return V.versions.find(x => x.mb < b.mb && x.layers[0].type === b.layers[0].type) || null; };      // 同一種外觀、比較小的版本
+  const need = (A, path, L) => L.map(l => ({ url: path + '/' + l.file, of: path, bytes: (A.files.find(f => f.path === l.file) || {}).bytes || 0 }));
+
+  /** 首頁：先把每個項目的標準版載好，再載高清版。場域排在車輛前面 */
+  async function preload(my) {
+    if (net.saveData) return;
+    await new Promise(ok => setTimeout(ok, 400));        // 讓縮圖先出來
+    const all = (await Promise.all(catalog.assets.map(a => json(a.path + '/asset.json').then(A => ({ A, path: a.path }), () => null)))).filter(Boolean).sort((a, b) => (a.A.type === 'vehicle') - (b.A.type === 'vehicle'));
+    if (my !== route) return;
+    ahead.add(all.flatMap(({ A, path }) => need(A, path, (safeOf(A.preview) || bestOf(A.preview)).layers)));
+    if (vault) ahead.add([{ url: 'farm/dist/launcher.js', of: 'play', bytes: 1e6 }, { url: 'farm/shared/style.css', of: 'play', bytes: 1e5 }]);
+    if (!thrifty && !handy) ahead.add(all.flatMap(({ A, path }) => need(A, path, bestOf(A.preview).layers)));
+  }
 
   /** 圖片或影片封面：一般網頁直接給路徑，有密碼的網頁解密後再給 */
   function picture(e, attr, path) { if (vault) vault.picture(path).then(u => e.setAttribute(attr, u), err => console.error(err)); else e.setAttribute(attr, path); return e; }
@@ -42,7 +87,7 @@
     document.title = '3D 展示';
     let type = 'all', word = '';
     const list = h('div');
-    const card = a => h('a', { class: 'card', href: '#/' + a.path }, picture(h('img', { alt: a.name.zh + '縮圖', loading: 'lazy', width: 960, height: 600 }), 'src', a.path + '/' + a.thumb),
+    const card = a => h('a', { class: 'card', href: '#/' + a.path, onpointerenter: () => ahead.first(a.path), onpointerdown: () => ahead.first(a.path) }, picture(h('img', { alt: a.name.zh + '縮圖', loading: 'lazy', width: 960, height: 600 }), 'src', a.path + '/' + a.thumb),
       h('div', {}, h('h3', {}, a.name.zh), h('p', { class: 'en' }, a.name.en),
         h('dl', {}, h('dt', {}, '長 × 寬 × 高'), h('dd', {}, dimText(a.dimensions_m)), h('dt', {}, '掃描日期'), h('dd', {}, a.scan_date))));
     const draw = () => {
@@ -67,7 +112,7 @@
     const F = await farmInfo();
     if (my !== route) return;
     if (!F) return stopPage('這裡沒有放遊戲', '請回主畫面。');
-    const [css, js] = await Promise.all(['farm/shared/style.css', 'farm/dist/launcher.js'].map(p => vault.data(p)));
+    const [css, js] = await Promise.all(['farm/shared/style.css', 'farm/dist/launcher.js'].map(p => { const x = ahead.take(p); return x ? x.catch(() => vault.data(p)) : vault.data(p); }));
     if (my !== route) return;
     const link = document.querySelector('link[rel=stylesheet]'), style = h('style', {}, new TextDecoder().decode(css)), root = h('div', { id: 'farm-root' });
     link.disabled = true;                          // 兩邊的樣式同名，只留遊戲的
@@ -147,15 +192,15 @@
 
     let v;
     try {
-      v = viewer = new Viewer(stage, { onProgress: progress, onError: m => say(m), onLost: () => lost(), onSpin: s => spin && press(spin, s), onCar: () => check(), onFollow: s => chase(s), onKeys: k => lit(k) });
+      v = viewer = new Viewer(stage, { onProgress: progress, ahead: ahead.take, onError: m => say(m), onLost: () => lost(), onSpin: s => spin && press(spin, s), onCar: () => check(), onFollow: s => chase(s), onKeys: k => lit(k) });
       stage.append(up, down, msg, note);
     } catch (e) { console.error(e); say(e.message); }
 
     // 上方：版本、換色、全螢幕
     let current = null, spin = null, chase = () => {}, lit = () => {}, panel = () => {}, parked = () => {};
     // 用資產指定的預設版本；它是高清版時先顯示標準版，讓人馬上看得到東西，再在背景換上去
-    const best = V.versions.find(x => x.id === V.default) || V.versions[0];
-    const safe = V.versions.find(x => x.mb < best.mb && x.layers[0].type === best.layers[0].type) || null, first = safe || best;
+    const best = bestOf(V);
+    const safe = safeOf(V), first = safe || best;
     let failed = !!safe && risk.get(A.id) === best.id, turn = 0, trying = false, weak = failed;       // weak：這台裝置只用標準版，放進來的車也一樣
     const mark = on => { trying = on; if (safe) risk.set(A.id, on || failed ? best.id : ''); };
     const lost = () => {                         // 顯示晶片放不下高清版：記下來，重開就用標準版
@@ -199,7 +244,7 @@
     [stage, up, down, paint].forEach(x => x && eye.observe(x));
 
     // 室內場域只掃到裡面，從外面看邊界會糊，所以人只能在裡面走，但看得到窗外的景色；乾淨的模型（outside）可以從外面看
-    let setMode = () => {};
+    let setMode = () => {}, runBtn = null;
     const gear = [];                             // 右側「現場設備」的開關
     async function load(id, soft, what) {        // soft：在背景換，畫面照常可以操作；what：進度要寫的名稱
       const ver = V.versions.find(x => x.id === id) || first, no = ++turn;
@@ -215,6 +260,7 @@
         if (ver === best) setTimeout(() => { if (my === route && current === best && no === turn) { failed = false; mark(false); } }, 6000);
         const can = ver.paint || ver.layers.length === 1 && ver.layers[0].type === 'splat';
         if (paintBtn) { paintBtn.hidden = !can; if (!can) { paint.hidden = true; stage.classList.remove('painting'); press(paintBtn, false); } }
+        if (runBtn) { runBtn.hidden = !ver.paint; if (!ver.paint && runBtn.getAttribute('aria-pressed') === 'true') runBtn.click(); }      // 原始掃描不能動
         quiet = '';
         if (soft) tell(''); else say('');
         return true;
@@ -231,15 +277,19 @@
     /** 標準版出來後，這台裝置跑得動才換成高清版 */
     async function upgrade() {
       const slow = '這台裝置比較慢，先用標準版。左上角可以改選高清。';
-      if (phone && V.phone) { weak = true; return tell('手機先用標準版，載入比較快。左上角可以改選高清。', 5000); }
+      if (thrifty) { weak = true; return tell('現在是行動網路或網路比較慢，先用標準版。左上角可以改選高清。', 6000); }
       if (failed) return tell('這台裝置開高清版時中斷過，先用標準版。左上角可以再選。', 7000);
       if (navigator.deviceMemory < 4) { weak = true; return tell(slow, 7000); }
-      let no = turn;
+      const no = turn;
       const ms = await v.pace();
       if (my !== route || no !== turn) return;
       if (ms > 45) { weak = true; return tell(slow, 7000); }
-      if (!await load(best.id, true)) return;
-      no = turn;
+      if (await load(best.id, true)) await watch(slow);
+    }
+
+    /** 換上高清版後太慢，就退回標準版 */
+    async function watch(slow) {
+      const no = turn;
       const after = await v.pace();
       if (my !== route || no !== turn || after < 140) return;
       weak = true;
@@ -265,7 +315,7 @@
         btn.classList.add('sim'); down.insertBefore(btn, down.querySelector('button:not(.out):not(.sim)'));        // 排在視角前面
         gear.push(h('label', {}, name, list));
       };
-      let flock = null, ground = null;
+      let flock = null, ground = null, spread = false;
       if (M.flock) {
         const F = M.flock, files = F.files.map(f => dir + f);
         const people = () => {                       // 雞會讓開的點：走路的人，或正在開的車
@@ -282,7 +332,7 @@
           if (!X || my !== route) return;
           ground = G;
           flock = IvwFlock.create({ n, area: F.area, occupancy: (A.placement || {}).occupancy, ground: G, pans: G.pans });
-          flock.litter = add.litter;
+          flock.litter = spread || add.litter;
           const I = new Float32Array(flock.n * 4), J = new Float32Array(flock.n * 4);
           v.sim = dt => {
             flock.step(dt, people());
@@ -296,9 +346,18 @@
         });
       }
       if (M.litter) choose(M.litter.name, [{ at: 0, name: '關' }, { at: 1, name: '鋪上' }], async n => {
+        if (M.litter.mesh) {
+          if (n) tell('鋪墊料…');
+          const L = M.litter;
+          if (!await v.setGround(n ? { mesh: dir + L.mesh, color: new URL(dir + L.color, location.href).href, normal: new URL(dir + L.normal, location.href).href, tile: L.tile, cut: L.cut, area: L.area } : null)) return;
+          tell('');
+          if (flock) flock.litter = !!n;
+          spread = !!n;
+          return;
+        }
         add.litter = !!n;
         if (flock) flock.litter = add.litter;
-        if (await load(picked || (phone || weak || failed ? first.id : best.id), true, M.litter.name) === false) { add.litter = !n; throw new Error('墊料'); }
+        if (await load(picked || (thrifty || weak || failed ? first.id : best.id), true, M.litter.name) === false) { add.litter = !n; throw new Error('墊料'); }
       });
       if (M.tomato) {
         const F = M.tomato;
@@ -330,7 +389,7 @@
         outBtn = toggle('外部環境 +' + mb(phone ? O.lite : O.hd) + ' MB', false, async s => {
           out = s;
           outBtn.disabled = true;
-          const ok = await load(picked || (phone || weak || failed ? first.id : best.id), true, s ? '外部環境' : '內部');
+          const ok = await load(picked || (thrifty || weak || failed ? first.id : best.id), true, s ? '外部環境' : '內部');
           outBtn.disabled = false;
           if (ok === false && out === s) { out = !s; press(outBtn, out); }
           else if (ok && s && phone) tell('外部環境比較大，建議用電腦看。', 5000);
@@ -358,6 +417,26 @@
         pair.forEach(x => { x.value = F.start; });
         up.insertBefore(pair[0], pick.nextSibling);
         gear.push(h('label', {}, F.name, pair[1]));
+      }
+      if (V.run) {                               // 運作模式：吊在一段短滑軌上來回走
+        const R = V.run;
+        let t = 0;
+        const run = toggle(R.name, false, async s => {
+          run.disabled = true;
+          try {
+            if (!await v.setExtra(s ? dir + R.file : null)) return;
+            t = 0;
+            v.at0 = [0, 0, 0, 0];
+            v.sim = s && !calm ? dt => { t += dt; const T = 4 * R.reach / R.speed, u = t / T + .25, w = Math.abs(u - Math.floor(u) - .5) * 4 - 1, k = Math.sin(w * Math.PI / 2); v.at0 = [-k * R.reach, 0, 0, 0]; } : null;      // 兩端慢慢停、慢慢起步
+            [dims, tags].forEach(b => { if (b) { b.hidden = s; if (s && b.getAttribute('aria-pressed') === 'true') b.click(); } });
+            press(spin, false);
+            const w = s ? R.view : V.views[0];
+            v.go([w.az, w.el, w.dist, w.target]);
+          } catch (e) { console.error(e); press(run, !s); tell(R.name + '沒有載完，請再按一次。', 6000); }
+          finally { run.disabled = false; }
+        });
+        down.insertBefore(run, down.firstChild);
+        runBtn = run;
       }
       if (M) simulate(calm);
       const hint = h('p', { class: 'hint' }, matchMedia('(pointer: coarse)').matches ? '搖桿走路，單指拖曳轉頭' : '方向鍵走路，滑鼠拖曳轉頭');
@@ -389,7 +468,21 @@
       };
       setMode(first);
       v.spin = auto;
-      load(first.id).then(async ok => { if (ok && my === route) await parked(); if (ok && safe && my === route) upgrade(); });
+      const sharpest = need(A, entry.path, best.layers), instant = !!safe && !failed && !thrifty && sharpest.every(x => ahead.ready(x.url));      // 高清版已經預先載好，直接打開
+      load(instant ? best.id : first.id).then(async ok => {
+        if (!ok || my !== route) return;
+        if (safe && !instant && !failed && !thrifty) ahead.add(sharpest, true);
+        await parked();
+        if (my !== route) return;
+        if (instant) await watch('這台裝置比較慢，改用標準版。左上角可以改選高清。'); else if (safe) await upgrade();
+        if (my !== route || thrifty) return;
+        const S = M ? [...(M.flock ? M.flock.files : []), ...(M.tomato ? M.tomato.files : []), ...(M.litter && M.litter.mesh ? [M.litter.mesh] : []), ...(M.litter && M.litter.file ? [M.litter.file] : [])] : [];      // 開關要用的檔也先載好，按下去就有
+        ahead.add(need(A, entry.path, S.map(file => ({ file }))));
+        if (V.run) ahead.add(need(A, entry.path, [V.run]));
+        for (const f of M ? [M.flock && M.flock.ground, M.tomato && M.tomato.rows] : []) if (f) json(dir + f).catch(() => {});
+        if (O && !handy) ahead.add(need(A, entry.path, O.hd));
+        if (A.type === 'field') for (const c of catalog.assets.filter(a => a.type === 'vehicle')) json(c.path + '/asset.json').then(C => { if (my === route) ahead.add(need(C, c.path, (C.preview.versions.find(x => x.place) || C.preview.versions[0]).layers)); }, () => {});
+      });
     }
 
     // 右側資料
@@ -436,12 +529,14 @@
       const pad = h('div', { class: 'arrows', role: 'group', 'aria-label': '方向鍵' }, arrows);
       lit = K => arrows.forEach((b, i) => b.classList.toggle('on', K.has(ARROWS[i][0])));
 
-      const drive = h('button', { class: 'btn', type: 'button', onclick: () => v.setFollow(true) }, '開車'), walk = h('button', { class: 'btn', type: 'button', onclick: () => v.setFollow(false) });
+      const drive = h('button', { class: 'btn', type: 'button', onclick: () => v.follow || v.setFollow(true) }, '開車'), walk = h('button', { class: 'btn', type: 'button', onclick: () => v.setFollow(false) });
       const who = h('div', { class: 'who', role: 'group', 'aria-label': '切換控制對象' }, drive, walk);
       let keys = matchMedia('(pointer: fine)').matches;
       try { const kept = localStorage.getItem('ivw-control'); if (kept) keys = kept === 'keys'; } catch (e) { /* 不能存就用預設 */ }
       const change = h('button', { class: 'swap', type: 'button', onclick: () => { keys = !keys; try { localStorage.setItem('ivw-control', keys ? 'keys' : 'stick'); } catch (e) { /* 同上 */ } v.stick = [0, 0]; panel(); } });
-      const box = h('div', { class: 'pad', hidden: true }, who, pad, stick, change);
+      const cams = h('div', { class: 'who cams', role: 'group', 'aria-label': '換鏡頭，也可以按 C' });
+      let shownCams = '';
+      const box = h('div', { class: 'pad', hidden: true }, cams, who, pad, stick, change);
       stage.append(box);
       panel = () => {
         const f = !!v.follow;
@@ -449,19 +544,25 @@
         who.hidden = !v.car;
         walk.textContent = v.inside ? '走路' : '環繞看';
         press(drive, f);
+        cams.hidden = !f;
+        if (f) {
+          const L = v.views, k = L.join();
+          if (k !== shownCams) { shownCams = k; cams.replaceChildren(...L.map(([id, t]) => h('button', { class: 'btn', type: 'button', 'data-cam': id, onclick: () => v.setFollow(true, id) }, t))); }
+          [...cams.children].forEach(b => press(b, b.dataset.cam === v.follow.name));
+        }
         press(walk, !f);
         pad.hidden = !keys || (!f && !v.inside);
         stick.hidden = keys || (!f && !v.inside);
         change.hidden = pad.hidden && stick.hidden;
         change.textContent = keys ? '改用搖桿' : '改用方向鍵';
       };
-      chase = s => { if (s && spin) press(spin, false); panel(); };
+      chase = s => { if (s) { if (spin) press(spin, false); stage.querySelectorAll('.hint:not(.note)').forEach(x => x.remove()); } panel(); };
       panel();
     }
 
     /** 選一台車放進場域開 */
     function carTools(cars) {
-      const state = h('p', { class: 'state', role: 'status' }, '選一台車放進來，就能用方向鍵或搖桿開，也能直接拖著它走。');
+      const state = h('p', { class: 'state', role: 'status' }, '選一台車放進來，就能用方向鍵或搖桿開。');
       const options = () => [h('option', { value: '' }, '沒有車'), ...cars.map(c => h('option', { value: c.path }, c.name.zh))];
       const quick = h('select', { 'aria-label': '選一台車放進來' }, h('option', { value: '' }, '放一台車…'), cars.map(c => h('option', { value: c.path }, c.name.zh)), h('option', { value: '-', hidden: true }, '移走車輛'));
       const sel = h('select', {}, options()), rot = h('input', { type: 'range', min: -180, max: 180, step: 5, value: 0 });
@@ -522,7 +623,7 @@
           name = C.name.zh;
           wide = d2.width;
           sizeText = dimText(d2);
-          if (!await v.placeCar(layersOf(C, ver), C.preview.box, [s[0], s[1], (area.floor_z || 0) + hang, s[2] * Math.PI / 180], hang)) return;
+          if (!await v.placeCar(layersOf(C, ver), C.preview.box, [s[0], s[1], (area.floor_z || 0) + hang, s[2] * Math.PI / 180], hang, C.preview.eyes)) return;
           if (hang && area.rail && area.rail.cars.includes(C.id)) v.toRail(area.rail.ends[0]);
           if (calm) { quiet = ''; tell(''); } else say('');
           sel.value = quick.value = path;
@@ -541,7 +642,7 @@
       rot.oninput = () => { if (!v.car) return; v.car.pose[3] = rot.value * Math.PI / 180; v.touch(); check(); };
       up.insertBefore(quick, pick.nextSibling);
       if (area.rail && area.rail.auto) { const c = cars.find(x => x.id === area.rail.auto); parked = c ? () => v.car ? null : put(c.path, true) : parked; }
-      side.append(h('section', {}, h('h2', {}, '放一台車進來開'), h('div', { class: 'place' }, h('label', {}, '車輛', sel), h('label', {}, '轉方向', rot), state, h('p', { class: 'tip' }, '電腦按方向鍵開車，手機推搖桿。左下角可以切換「開車」和「走路」。拖曳空白處可以換角度看。'))));
+      side.append(h('section', {}, h('h2', {}, '放一台車進來開'), h('div', { class: 'place' }, h('label', {}, '車輛', sel), h('label', {}, '轉方向', rot), state, h('p', { class: 'tip' }, '電腦按方向鍵開車，手機推搖桿。左下角可以切換「開車」和「走路」，開車時可以換鏡頭（鍵盤按 C）。拖曳畫面是轉頭看，不會動到車。'))));
     }
 
     if (A.isaac && !vault) side.append(h('section', {}, h('h2', {}, '在 Isaac Sim 使用'), h('ol', {}, h('li', {}, 'File → Open，開啟 ', h('code', {}, dir + A.isaac.open), '。'), (A.isaac.steps || []).map(t => h('li', {}, t)))));
@@ -658,16 +759,31 @@
     return box;
   }
 
+  /** 網頁更新後，開著的分頁或瀏覽器留著的舊程式會看不懂新資料。發現有新版就重新載入一次 */
+  const mine = (/[?&]v=(\w+)/.exec((document.querySelector('script[src*="app.js"]') || {}).src || '') || [])[1];
+  async function newer() {
+    if (!vault || !mine) return;
+    try {
+      const m = /vault\.js\?v=(\w+)/.exec(await (await fetch(location.pathname, { cache: 'no-store' })).text());
+      if (!m || m[1] === mine || sessionStorage.getItem('ivw-new') === m[1]) return;
+      sessionStorage.setItem('ivw-new', m[1]);          // 同一版只重來一次，不會一直重新整理
+      location.reload();
+    } catch (e) { /* 沒有網路就用現在的 */ }
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !document.getElementById('farm-root')) newer(); });
+
   // ---------- 路由 ----------
   async function go() {
     const my = ++route, p = location.hash.replace(/^#\/?/, '');
     document.body.classList.remove('in-asset');
     if (viewer) { viewer.destroy(); viewer = null; }
     window.IVW = null;
+    newer();
     try {
       if (!catalog) catalog = await json('catalog.json');
       if (my !== route) return;
-      if (!p) return home();
+      if (!p) { ahead.only(...catalog.assets.map(a => a.path), 'play'); home(); return preload(my); }
+      ahead.only(p.split('/')[0] === 'play' ? 'play' : p, ...catalog.assets.filter(a => a.type === 'vehicle').map(a => a.path));      // 車子的檔小，留著給場域放車用
       if (p === 'play' || p === 'play/race' || p === 'farm') { app.replaceChildren(h('p', { class: 'wait' }, '載入遊戲中…')); return await playFarm(my, p.split('/')[1]); }
       const e = catalog.assets.find(a => a.path === p);
       if (!e) return stopPage('找不到這個項目', '可能已經改名或移除。', h('a', { href: '#/' }, '回到全部'));

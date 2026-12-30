@@ -74,6 +74,9 @@ button,input,select{font:inherit;color:inherit}
 .who .btn{border-radius:0;min-height:36px;padding:5px 14px;background:rgba(255,255,255,.94)}
 .who .btn:first-child{border-radius:7px 0 0 7px}
 .who .btn+.btn{border-left:0;border-radius:0 7px 7px 0}
+.who .btn+.btn:not(:last-child){border-radius:0}
+.cams[hidden]{display:none}
+.cams .btn[aria-pressed=true]{background:var(--ink)!important;border-color:var(--ink)!important}
 .who .btn[aria-pressed=true]{background:var(--red);border-color:var(--red)}
 .arrows{display:grid;grid-template-columns:repeat(3,46px);gap:5px}
 .key{height:46px;border:1px solid var(--line);border-radius:8px;background:rgba(255,255,255,.92);font-size:20px;line-height:1;padding:0;cursor:pointer;touch-action:none;user-select:none;-webkit-user-select:none}
