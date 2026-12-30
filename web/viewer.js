@@ -96,6 +96,8 @@ void main(){
       this.car = null;              // {pose:[x,y,z,yaw], box, meshes:[], splat:bool}
       this.clip = null;
       this.inside = null;           // [x0,y0,z0,x1,y1,z1]：有設定時人只能在這個範圍裡走
+      this.walk = null;             // {path:[[x,y,地面高]…], r}：除了 inside，還可以沿著這些點走到外面
+      this.gz = null;               // 腳下的地面高，走到高低不同的地方時跟著調整
       this.edge = { t: 50, b: 50 }; // 上下按鈕佔的高度，標示會避開
       this.pad = { t: 0, r: 0, b: 0 };   // 被按鈕和面板蓋住的邊，主體會移到剩下的空位置中
       this.pd = { ...this.pad };    // 目前用的值，慢慢移到 pad
@@ -515,12 +517,38 @@ void main(){
       this.dirty = true;
       if (this.inside) {             // 人碰到牆就停住
         const { e } = this.cam();
-        p.tg = p.tg.map((v, i) => v + clamp(e[i], this.inside[i], this.inside[i + 3]) - e[i]);
+        const q = this.stay(e);
+        p.tg = p.tg.map((v, i) => v + q[i] - e[i]);
         return;
       }
       p.dist = clamp(p.dist, L.near, L.far);
       p.el = clamp(p.el, -.25, 1.55);
       if (L.box) p.tg = p.tg.map((v, i) => clamp(v, L.box[i], L.box[i + 3]));
+    }
+
+    /** 眼睛的位置 → 可以站的最近位置 */
+    stay(e) {
+      const B = this.inside, W = this.walk, q = e.map((v, i) => clamp(v, B[i], B[i + 3]));
+      if (!W) return q;
+      let g = 0;
+      if (q[0] !== e[0] || q[1] !== e[1]) {
+        let near = null, d = 1e9, sw = 0, sg = 0;
+        for (const p of W.path) {
+          const m = Math.hypot(e[0] - p[0], e[1] - p[1]), w = Math.exp(-m * m);
+          sw += w; sg += w * p[2];
+          if (m < d) { d = m; near = p; }
+        }
+        if (d - W.r < Math.hypot(e[0] - q[0], e[1] - q[1])) {
+          const k = d > W.r ? W.r / d : 1;
+          q[0] = near[0] + (e[0] - near[0]) * k;
+          q[1] = near[1] + (e[1] - near[1]) * k;
+          g = sw > 1e-6 ? sg / sw : near[2];
+        }
+      }
+      const up = this.gz === null || this.anim ? 0 : g - this.gz;
+      this.gz = g;
+      q[2] = clamp(e[2] + up, g + B[2], g + B[5]);
+      return q;
     }
 
     stop() { if (this.spin) { this.spin = false; if (this.o.onSpin) this.o.onSpin(false); } this.anim = null; }
@@ -608,7 +636,7 @@ void main(){
         const k = Math.min(1, (ts - this.anim.t) / 900), s = k * k * (3 - 2 * k), { a, b } = this.anim, mix = (u, v) => u + (v - u) * s;
         this.pos = { az: mix(a.az, b.az), el: mix(a.el, b.el), dist: mix(a.dist, b.dist), tg: a.tg.map((v, i) => mix(v, b.tg[i])) };
         this.dirty = true;
-        if (this.inside) this.keep();
+        if (this.inside && (!this.walk || k === 1)) this.keep();      // 切換視角會穿過牆，到了再檢查
         if (k === 1) this.anim = null;
       } else if (this.spin && this.inside) {
         this.look(.1 * dt, 0);

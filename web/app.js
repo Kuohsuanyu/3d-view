@@ -265,6 +265,8 @@
         if (mode === on) return;
         mode = on;
         v.inside = on ? V.inside : null;
+        v.walk = on && V.walk || null;
+        v.gz = null;
         views.forEach(x => { x.b.hidden = !!V.inside && !!x.w.inside !== on; });
         panel();
         if (on && hint.parentNode === null && !v.moved) stage.append(hint);
