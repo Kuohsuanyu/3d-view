@@ -88,7 +88,7 @@ function mesh(u) {
 let bin = new Uint16Array(0), src = new Uint32Array(0), depth = new Float32Array(0), spare = null;   // 重複使用，手機記憶體才不會一直長
 const K = 65536, count = new Uint32Array(K + 1);
 
-function sort({ d, e, pose, use, g }) {
+function sort({ d, e, pose, use, g, lift }) {
   let cap = 0;
   sets.forEach((s, k) => { if (s && use[k]) cap += s.n; });
   if (bin.length < cap || bin.length > cap * 2) { bin = new Uint16Array(cap); src = new Uint32Array(cap); depth = new Float32Array(cap); spare = null; }
@@ -102,7 +102,18 @@ function sort({ d, e, pose, use, g }) {
       [a, b] = [a * cs + b * sn, -a * sn + b * cs];
     }
     const tag = k ? 0x80000000 : 0;
-    for (const { P, base } of s.parts) {
+    for (const { P, base, lift: n } of s.parts) {
+      if (n !== undefined && lift) {          // 可以升降的管線：先算出目前的高度（和 viewer.js 的 LF 相同）
+        const [z0, z1, dz] = lift[n], k = 1 + dz / (z1 - z0);
+        for (let i = base, j = 0; j < P.length; i++, j += 3) {
+          const z = P[j + 2], v = P[j] * a + P[j + 1] * b + (z < z0 ? z - dz : z1 - (z1 - z) * k) * c + off;
+          if (v < 0.05) continue;
+          depth[m] = v; src[m++] = (i | tag) >>> 0;
+          if (v < lo) lo = v;
+          if (v > hi) hi = v;
+        }
+        continue;
+      }
       for (let i = base, j = 0; j < P.length; i++, j += 3) {
         const v = P[j] * a + P[j + 1] * b + P[j + 2] * c + off;
         if (v < 0.05) continue;       // 在鏡頭後面的不畫

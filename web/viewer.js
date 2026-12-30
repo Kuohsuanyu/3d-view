@@ -28,7 +28,7 @@ vec3 dye(int id,vec3 p){          // 這個零件在這一點的漆色。圖案�
   const SPLAT_VS = `#version 300 es
 precision highp float;precision highp int;precision highp usampler2D;
 uniform usampler2D T0,T1;uniform mat4 V;uniform vec2 F,S;uniform vec4 O,clipR;uniform float clipZ;
-uniform vec4 PC[32];uniform vec3 PQ[96];uniform vec2 PK[32];uniform vec3 G;in vec2 q;in uint i;out vec4 vc;out vec2 vp;
+uniform vec4 PC[32];uniform vec3 PQ[96];uniform vec2 PK[32];uniform vec3 G,LF[2];in vec2 q;in uint i;out vec4 vc;out vec2 vp;
 ${DYE}
 void main(){
   bool car=(i&0x80000000u)!=0u;uint k=i&0x7fffffffu;ivec2 a=ivec2(int(k&1023u)*2,int(k>>10));
@@ -36,6 +36,9 @@ void main(){
   vec3 p=uintBitsToFloat(A.xyz);gl_Position=vec4(0,0,2,1);if(!car&&(p.z>clipZ||p.x<clipR.x||p.y<clipR.y||p.x>clipR.z||p.y>clipR.w))return;
   vec2 u=unpackHalf2x16(B.x),v=unpackHalf2x16(B.y),w=unpackHalf2x16(B.z);
   mat3 C=mat3(u.x,u.y,v.x,u.y,v.y,w.x,v.x,w.x,w.y)/1e4*exp2(2.*float(B.w>>8));mat3 R=mat3(V);
+  int id=int(B.w&31u);
+  if(!car&&id>29){vec3 l=LF[id-30];             // 可以升降的管線：分界以下整條移動，以上的吊繩拉長
+    if(p.z<l.x)p.z-=l.z;else{float k=1.+l.z/(l.y-l.x);p.z=l.y-(l.y-p.z)*k;C[2]*=k;C[0].z*=k;C[1].z*=k;C[2].z*=k;}}
   if(car){float cs=cos(O.w),sn=sin(O.w);mat3 Q=mat3(cs,sn,0,-sn,cs,0,0,0,1);p=Q*p+O.xyz;R=R*Q;}
   vec4 c=V*vec4(p,1.);float z=c.z;if(z<.08)return;
   mat3 J=mat3(F.x/z,0,0,0,F.y/z,0,-F.x*c.x/(z*z),-F.y*c.y/(z*z),0);mat3 M=J*R;mat3 K=M*C*transpose(M);
@@ -43,7 +46,6 @@ void main(){
   vec2 e=abs(b)<1e-6?(a1>=d?vec2(1,0):vec2(0,1)):normalize(vec2(b,l1-a1));
   vec2 x=min(sqrt(2.*l1),1024.)*e,y=min(sqrt(2.*l2),1024.)*vec2(e.y,-e.x);
   vc=vec4(A.w&255u,(A.w>>8)&255u,(A.w>>16)&255u,A.w>>24)/255.;
-  int id=int(B.w&31u);
   if(!car&&PC[id].a>0.){vec3 U=dye(id,p);          // 換色：保留原本的明暗，只換油漆的部分
     vec3 g=vc.rgb;float mx=max(g.r,max(g.g,g.b)),mn=min(g.r,min(g.g,g.b)),h;vec3 n;
     if(PK[id].x<.5||PK[id].x>2.5){float L=(g.r+g.g+g.b)/3.;h=smoothstep(.02,.10,vc.a);n=U*min(pow(L/PK[id].y,.8),1.+.7*(1.-max(U.r,max(U.g,U.b))));}   // 整個零件上色，只留明暗；邊緣很淡的點不染，才不會暈開
@@ -57,6 +59,19 @@ void main(){
   const SPLAT_FS = `#version 300 es
 precision highp float;in vec4 vc;in vec2 vp;out vec4 o;
 void main(){float A=dot(vp,vp);if(A>4.5)discard;float a=exp(-A)*vc.a;o=vec4(vc.rgb*a,a);}`;
+
+  const SKY_VS = `#version 300 es
+in vec2 q;out vec2 n;void main(){n=vec2(gl_VertexID&1,gl_VertexID>>1)*4.-1.;gl_Position=vec4(n,1.,1.);}`;
+  const SKY_FS = `#version 300 es
+precision highp float;uniform mat4 V;uniform vec2 F,S;in vec2 n;out vec4 o;
+float h2(vec2 a){vec3 k=fract(vec3(a.xyx)*.1031);k+=dot(k,k.yzx+33.33);return fract((k.x+k.y)*k.z);}
+float n2(vec2 a){vec2 k=floor(a),f=fract(a);f=f*f*(3.-2.*f);return mix(mix(h2(k),h2(k+vec2(1,0)),f.x),mix(h2(k+vec2(0,1)),h2(k+vec2(1,1)),f.x),f.y);}
+void main(){          // 掃描沒拍到的天空：由地平線的淡藍到頭頂的藍，加一點薄雲
+  vec3 d=normalize(transpose(mat3(V))*vec3(n.x*S.x*.5/F.x,-n.y*S.y*.5/F.y,1.));float e=max(d.z,0.);
+  vec3 c=mix(vec3(.78,.88,.96),vec3(.22,.50,.86),pow(e,.55));
+  vec2 g=d.xy/(d.z+.12)*1.4;float w=n2(g)*.5+n2(g*2.1+7.)*.28+n2(g*4.3+3.)*.15+n2(g*9.+5.)*.07;
+  c=mix(c,vec3(1.),smoothstep(.52,.86,w)*smoothstep(.02,.22,d.z)*.8);
+  c=mix(c,vec3(.70,.74,.72),smoothstep(0.,-.12,d.z));o=vec4(c,1.);}`;
 
   const MESH_VS = `#version 300 es
 precision highp float;uniform mat4 V;uniform vec2 F,S;uniform vec4 O;
@@ -113,6 +128,9 @@ void main(){
       if (!gl) throw new Error('這個瀏覽器不支援 WebGL2，請改用新版 Chrome、Edge、Firefox 或 Safari。');
       this.PS = this.prog(SPLAT_VS, SPLAT_FS);
       this.PM = this.prog(MESH_VS, MESH_FS);
+      this.PB = this.prog(SKY_VS, SKY_FS);
+      this.sky = false;             // 戶外：掃描沒拍到的天空補成藍天
+      this.lift = null;             // 可以升降的管線：{ lines: [{split, top, down}], at 目前放下的比例, to 目標 }
       this.pos = { az: .75, el: .42, dist: 3, tg: [0, 0, .3] };
       this.limit = { near: .3, far: 60 };
       this.slots = [null, null];
@@ -129,6 +147,7 @@ void main(){
       this.stick = [0, 0];          // 搖桿：[前後, 左右]，-1 到 1。跟車時開車，不跟車時走路
       this.keys = new Set();        // 按住的鍵
       this.follow = null;           // 跟在車後面：{az 偏移, el, dist}
+      this.rail = null;
       this.area = null;             // 車子中心可以到的範圍 [x0,y0,x1,y1]
       this.colors = {};             // 零件編號 → {mode, set:[顏色…]}，mode 1＝單色，2 以上是圖案（見 dye）
       this.recolor = null;
@@ -296,7 +315,7 @@ void main(){
     }
 
     async layer(l) {
-      if (l.type === 'splat') return { splat: await this.ask('splat', l.file) };
+      if (l.type === 'splat') { const splat = await this.ask('splat', l.file); splat.lift = l.lift; return { splat }; }
       const r = await this.ask('mesh', l.file), gl = this.gl, A = gl.ARRAY_BUFFER, vao = gl.createVertexArray();
       const texture = r.uv && await this.imageTex(new URL(r.D.texture, new URL(l.file, location.href)).href);
       const bufs = [];
@@ -328,7 +347,7 @@ void main(){
       if (this.slots[k]) gl.deleteTexture(this.slots[k].tex);
       this.slots[k] = next;
       let row = 0;
-      const parts = S && S.map(s => { const base = row * 1024; row += s.h; return { P: s.P, base }; });
+      const parts = S && S.map(s => { const base = row * 1024; row += s.h; return { P: s.P, base, lift: s.lift }; });
       this.worker.postMessage({ cmd: 'use', slot: k, parts }, S ? S.map(s => s.P.buffer) : []);
       this.gen++;
       this.busy = false;
@@ -413,7 +432,7 @@ void main(){
       if (on && !this.car) return;
       if (on) {
         this.stop();
-        this.follow = { az: 0, el: .5, dist: (this.car.box[3] - this.car.box[0]) * 1.7 + 1.2 };
+        this.follow = { az: 0, el: this.car.s === undefined ? .5 : -.12, dist: (this.car.box[3] - this.car.box[0]) * 1.7 + (this.car.s === undefined ? 1.2 : .9) };      // 吊著的車從稍低的地方看，才看得到滑軌
       } else this.follow = null;
       this.dirty = true;
       if (this.o.onFollow) this.o.onFollow(!!this.follow);
@@ -447,8 +466,50 @@ void main(){
       if (this.o.onKeys) this.o.onKeys(this.keys);
     }
 
+    /** 滑軌：path 是 [x, y, 軌底高] 的折線，drop 是軌底到車子最低點，ends 是車子中心可以走的頭尾（公尺） */
+    setRail(r) {
+      if (!r) { this.rail = null; return; }
+      const at = [0];
+      for (let i = 1; i < r.path.length; i++) at.push(at[i - 1] + Math.hypot(r.path[i][0] - r.path[i - 1][0], r.path[i][1] - r.path[i - 1][1]));
+      this.rail = { ...r, at };
+    }
+
+    railPoint(s) {
+      const { path: P, at } = this.rail;
+      let a = 0, b = at.length - 1;
+      while (b - a > 1) { const m = (a + b) >> 1; if (at[m] <= s) a = m; else b = m; }
+      const k = clamp((s - at[a]) / (at[b] - at[a]), 0, 1);
+      return P[a].map((v, i) => v + (P[b][i] - v) * k);
+    }
+
+    /** 把吊著的車放到滑軌的第 s 公尺：前後兩個輪子都在軌道上，車身跟著轉 */
+    toRail(s) {
+      const c = this.car, R = this.rail, w = .12;
+      c.s = clamp(s, R.ends[0], R.ends[1]);
+      const a = this.railPoint(c.s - w), b = this.railPoint(c.s + w);
+      c.pose = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2 - R.drop, Math.atan2(b[1] - a[1], b[0] - a[0])];
+      c.hang = c.pose[2];
+      this.touch();
+    }
+
+    /** 滑軌上離這個位置最近的地方 */
+    railNear(x, y) {
+      const { path: P, at } = this.rail;
+      let best = 0, d = 1e9;
+      for (let i = 1; i < P.length; i++) {
+        const u = P[i][0] - P[i - 1][0], v = P[i][1] - P[i - 1][1], L = at[i] - at[i - 1], k = clamp(((x - P[i - 1][0]) * u + (y - P[i - 1][1]) * v) / (L * L), 0, 1), m = Math.hypot(P[i - 1][0] + u * k - x, P[i - 1][1] + v * k - y);
+        if (m < d) { d = m; best = at[i - 1] + L * k; }
+      }
+      return best;
+    }
+
     drive(dt, f, t) {
       if (!f && !t) return;
+      if (this.car.s !== undefined) {                   // 吊在滑軌上：只能前進後退
+        this.toRail(this.car.s + f * 1.2 * dt);
+        if (this.o.onCar) this.o.onCar();
+        return;
+      }
       const p = this.car.pose, A = this.area;
       p[3] -= t * 1.1 * dt;                            // 每秒最多轉 63 度
       p[3] = Math.atan2(Math.sin(p[3]), Math.cos(p[3]));
@@ -640,7 +701,7 @@ void main(){
           if (!this.follow) this.pan(dx * .5, dy * .5);
         } else if (drag) {
           const g = this.ground(...n, drag.h);
-          if (g) { this.car.pose[0] = g[0] + drag.off[0]; this.car.pose[1] = g[1] + drag.off[1]; this.touch(); if (this.o.onCar) this.o.onCar(); }
+          if (g) { if (this.car.s !== undefined) this.toRail(this.railNear(g[0] + drag.off[0], g[1] + drag.off[1])); else { this.car.pose[0] = g[0] + drag.off[0]; this.car.pose[1] = g[1] + drag.off[1]; } this.touch(); if (this.o.onCar) this.o.onCar(); }
         } else if (this.follow) { this.follow.az -= dx * .006; this.follow.el = clamp(this.follow.el + dy * .005, .08, 1.35); }
         else if (e.buttons & 6 || e.shiftKey) this.pan(dx, dy);
         else if (this.inside) { const s = e.pointerType === 'touch' ? -1 : 1; this.look(s * dx * .0045, -s * dy * .004); }   // 手機往哪邊滑就往哪邊看
@@ -706,6 +767,8 @@ void main(){
         this.dirty = true;
       }
       this.settle(dt);
+      const H = this.lift;
+      if (H && H.at !== H.to) { H.at += clamp(H.to - H.at, -.4 * dt, .4 * dt); this.touch(); if (H.at === H.to && this.o.onCar) this.o.onCar(); }
       // 慢的電腦：動的時候降解析度，停下來再補清楚
       if (this.dirty && this.moving) {
         this.avg = (this.avg || 16) * .9 + Math.min(gap, 200) * .1;
@@ -744,7 +807,18 @@ void main(){
       if (L && far(L.z, z) < .01 && far(L.e, e) < .02 + .01 * this.pos.dist) return;
       this.last = { e, z };
       this.busy = true;
-      this.worker.postMessage({ cmd: 'sort', d: z, e, pose: this.car && this.car.pose, use: [true, !!this.car], g: this.gen });
+      this.worker.postMessage({ cmd: 'sort', d: z, e, pose: this.car && this.car.pose, use: [true, !!this.car], g: this.gen, lift: this.liftRows() });
+    }
+
+    /** 每條管線的 [分界高, 吊點高, 目前放下幾公尺] */
+    liftRows() { const L = this.lift; return L ? L.lines.map(l => [l.split, l.top, l.down * L.at]) : null; }
+
+    /** 管線放到某個比例：0＝收起，1＝放下 */
+    setLift(to, now) {
+      if (!this.lift) return;
+      this.lift.to = to;
+      if (now) this.lift.at = to;
+      this.touch();
     }
 
     draw(w, h) {
@@ -768,6 +842,13 @@ void main(){
         if (P.u.clipR) gl.uniform4fv(P.u.clipR, this.clip !== null && this.clipXY || [-1e6, -1e6, 1e6, 1e6]);
         return P.u;
       };
+      if (this.sky) {
+        use(this.PB);
+        gl.disable(gl.DEPTH_TEST);
+        gl.bindVertexArray(this.quad);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.enable(gl.DEPTH_TEST);
+      }
       let u = use(this.PM);
       gl.uniform3fv(u.eye, e);
       gl.uniform1i(u.X, 0);
@@ -835,6 +916,7 @@ void main(){
         gl.uniform3fv(u.PQ, pq);
         gl.uniform3f(u.G, X[0], len, Math.max(1, len / 1.5));       // 圖案大小跟著車長放大
         gl.uniform2fv(u.PK, pk);
+        gl.uniform3fv(u.LF, (this.liftRows() || [[0, 1, 0], [0, 1, 0]]).flat());
         gl.depthMask(false);
         gl.bindVertexArray(this.vaoS);
         gl.drawArraysInstanced(gl.TRIANGLE_FAN, 0, 4, this.ready);
@@ -891,7 +973,7 @@ void main(){
       w -= this.pd.r * r;
       const c = this.ctx, E = this.edge, small = w / r < 640 || h / r - E.t - E.b < 340, H = (small ? 26 : 44) * r, top = (E.t + 14) * r + H / 2, bot = h - (E.b + (small ? 12 : 24)) * r - H / 2;
       const nf = `600 ${(small ? 12.5 : 14.5) * r}px ${FONT}`, df = `${12 * r}px ${FONT}`;
-      const L = this.labels.map(t => ({ t, p: P(t.at) })).filter(q => q.p && q.p[0] > 0 && q.p[0] < w && q.p[1] > 0 && q.p[1] < h).sort((a, b) => a.p[0] - b.p[0]);
+      const L = this.labels.map(t => ({ t, p: P(t.lift === undefined || !this.lift ? t.at : [t.at[0], t.at[1], t.at[2] - this.liftRows()[t.lift][2]]) })).filter(q => q.p && q.p[0] > 0 && q.p[0] < w && q.p[1] > 0 && q.p[1] < h).sort((a, b) => a.p[0] - b.p[0]);
       c.textBaseline = 'middle';
       c.textAlign = 'left';
       const mid = Math.ceil(L.length / 2);

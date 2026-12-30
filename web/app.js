@@ -122,7 +122,7 @@
     const dir = entry.path + '/', A = await json(dir + 'asset.json');
     if (my !== route) return;
     document.title = A.name.zh + '｜3D 展示';
-    const V = A.preview, layersOf = (a, ver) => ver.layers.map(l => ({ type: l.type, file: a.dir + l.file }));
+    const V = A.preview, layersOf = (a, ver) => ver.layers.map(l => ({ type: l.type, file: a.dir + l.file, lift: l.lift }));
     const phone = matchMedia('(pointer: coarse)').matches, O = V.outdoor || null;      // outdoor：另外載入的外部環境
     let out = false, picked = '';
     const sharp = ver => O && ver.id === V.default && !phone ? O.hd : O && O.lite;
@@ -151,7 +151,7 @@
     } catch (e) { console.error(e); say(e.message); }
 
     // 上方：版本、換色、全螢幕
-    let current = null, spin = null, chase = () => {}, lit = () => {}, panel = () => {};
+    let current = null, spin = null, chase = () => {}, lit = () => {}, panel = () => {}, parked = () => {};
     // 用資產指定的預設版本；它是高清版時先顯示標準版，讓人馬上看得到東西，再在背景換上去
     const best = V.versions.find(x => x.id === V.default) || V.versions[0];
     const safe = V.versions.find(x => x.mb < best.mb && x.layers[0].type === best.layers[0].type) || null, first = safe || best;
@@ -199,6 +199,7 @@
 
     // 室內場域只掃到裡面，從外面看邊界會糊，所以人只能在裡面走，但看得到窗外的景色；乾淨的模型（outside）可以從外面看
     let setMode = () => {};
+    const gear = [];                             // 右側「現場設備」的開關
     async function load(id, soft, what) {        // soft：在背景換，畫面照常可以操作；what：進度要寫的名稱
       const ver = V.versions.find(x => x.id === id) || first, no = ++turn;
       quiet = what || (soft ? ver.name.split('，').pop() + '版' : '');
@@ -277,6 +278,16 @@
       const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, auto = A.type === 'vehicle' && !calm;
       spin = toggle('自動旋轉', auto, s => { v.anim = null; v.spin = s; });
       down.append(spin);
+      if (V.lift) {                              // 可以升降的管線，像選車子一樣選高度
+        const F = V.lift, on = !calm;
+        v.lift = { lines: F.lines, at: F.start, to: F.start };
+        const make = () => h('select', { 'aria-label': F.name + '的高度', onchange: e => { e.target.blur(); set(+e.target.value); } }, F.states.map(s => h('option', { value: s.at }, (F.short || F.name) + '：' + s.name)));
+        const pair = [make(), h('select', { onchange: e => { e.target.blur(); set(+e.target.value); } }, F.states.map(s => h('option', { value: s.at }, s.name)))];
+        const set = at => { pair.forEach(x => { x.value = at; }); v.setLift(at, !on); };
+        pair.forEach(x => { x.value = F.start; });
+        up.insertBefore(pair[0], pick.nextSibling);
+        gear.push(h('label', {}, F.name, pair[1]));
+      }
       const hint = h('p', { class: 'hint' }, matchMedia('(pointer: coarse)').matches ? '搖桿走路，單指拖曳轉頭' : '方向鍵走路，滑鼠拖曳轉頭');
       v.cv.addEventListener('pointerdown', () => hint.remove(), { once: true });
       let mode = null;
@@ -288,6 +299,7 @@
         if (outBtn) outBtn.hidden = !on;
         v.inside = on ? V.inside : null;
         v.setWalk(wide ? O.walk : null);
+        v.sky = wide;
         if (tags && v.labels) v.labels = V.labels.filter(l => out || !l.out);
         views.forEach(x => { x.b.hidden = !!V.inside && !!x.w.inside !== on || !!x.w.out && !wide; });
         panel();
@@ -305,7 +317,7 @@
       };
       setMode(first);
       v.spin = auto;
-      load(first.id).then(ok => { if (ok && safe && my === route) upgrade(); });
+      load(first.id).then(async ok => { if (ok && my === route) await parked(); if (ok && safe && my === route) upgrade(); });
     }
 
     // 右側資料
@@ -313,6 +325,7 @@
     side.append(h('a', { class: 'back', href: '#/' }, '← 回到全部'), h('h1', {}, A.name.zh), h('p', { class: 'en' }, A.name.en), A.summary ? h('p', {}, A.summary.zh) : '',
       h('section', {}, h('h2', {}, '尺寸與資料'), h('table', {}, h('tbody', {}, rows.map(r => h('tr', {}, h('th', { scope: 'row' }, r[0]), h('td', {}, r[1])))))));
 
+    if (gear.length) side.append(h('section', {}, h('h2', {}, '現場設備'), h('div', { class: 'place' }, gear)));
     let check = () => {};
     if (A.type === 'field' && v) {
       const cars = catalog.assets.filter(a => a.type === 'vehicle');
@@ -383,8 +396,18 @@
       const area = A.placement || {}, b = area.bounds;
       let name = '', wide = 0, sizeText = '';
       v.area = b || null;
+      v.setRail(area.rail);
       check = () => {
         if (!v.car) return;
+        rot.disabled = v.car.s !== undefined;
+        if (rot.disabled) {                        // 走滑軌的車
+          const R = v.rail, m = (v.car.s - R.ends[0]).toFixed(1) + '／' + (R.ends[1] - R.ends[0]).toFixed(0) + ' 公尺';
+          v.carState = { hit: false, text: '滑軌 ' + m };
+          state.className = 'state ok';
+          state.textContent = name + '：吊在 C 型滑軌上，只能沿著軌道前進後退。目前走到 ' + m + '，最低點離地 ' + v.car.hang.toFixed(2) + ' 公尺。';
+          rot.value = Math.round(v.car.pose[3] * 180 / Math.PI);
+          return;
+        }
         if (v.car.hang) {                          // 吊在軌道上的車：地上的東西擋不到它，不比對障礙
           v.carState = { hit: false, text: '吊掛，離地 ' + v.car.hang.toFixed(2) + ' 公尺｜' + sizeText };
           state.className = 'state ok';
@@ -394,7 +417,8 @@
         }
         const Q = corners(v.car.box, v.car.pose), hit = (area.obstacles || []).find(o => overlap(Q, o.rect));
         const out = b && Q.some(q => q[0] < b[0] || q[0] > b[2] || q[1] < b[1] || q[1] > b[3]);
-        const bad = hit ? '碰到' + hit.name : out ? '超出室內範圍' : area.occupancy && blocked(area.occupancy, v.car.box, v.car.pose) ? '碰到現場的東西' : '';
+        const low = v.lift && (area.lines || []).find(l => v.car.box[5] > l.bottom - V.lift.lines[l.line].down * v.lift.to && overlap(Q, l.rect));
+        const bad = low ? '碰到' + low.name + (v.car.box[5] < low.bottom && v.lift.to ? '，把它收起來就能過' : '，車子太高') : hit ? '碰到' + hit.name : out ? '超出室內範圍' : area.occupancy && blocked(area.occupancy, v.car.box, v.car.pose) ? '碰到現場的東西' : '';
         v.carState = { hit: !!bad, text: (bad || '放得下') + '｜' + sizeText };
         const lanes = (area.lanes || []).filter(l => l.clear_m < wide).length, n = (area.lanes || []).length;
         const text = name + (bad ? '：' + bad + '。' : '：這個位置放得下。') + (n ? (lanes === n ? '車寬 ' + Math.round(wide * 100) + ' 公分，' + n + ' 條走道都比車窄，開不進去。' : '車寬 ' + Math.round(wide * 100) + ' 公分，' + n + ' 條走道有 ' + (n - lanes) + ' 條夠寬。') : '');
@@ -412,7 +436,7 @@
         state.textContent = '已移走。';
         v.dirty = true;
       };
-      const put = async path => {
+      const put = async (path, calm) => {          // calm：場域自己放的車，不蓋住畫面，也不搶走控制
         if (!path || path === '-') return drop();
         sel.disabled = quick.disabled = true;
         try {
@@ -422,19 +446,21 @@
           if (weak) ver = C.preview.versions.filter(x => x.layers[0].type === ver.layers[0].type).reduce((a, x) => x.mb < a.mb ? x : a, ver);
           const hang = (C.placement || {}).hang_m || 0, s = (hang && (area.hang || {})[C.id]) || area.spawn || [0, 0, 0], d2 = C.dimensions_m;
           text.dataset.t = '載入' + C.name.zh;
-          say(text.dataset.t + '…', 0);
+          if (calm) quiet = C.name.zh; else say(text.dataset.t + '…', 0);
           name = C.name.zh;
           wide = d2.width;
           sizeText = dimText(d2);
           if (!await v.placeCar(layersOf(C, ver), C.preview.box, [s[0], s[1], (area.floor_z || 0) + hang, s[2] * Math.PI / 180], hang)) return;
-          say('');
+          if (hang && area.rail && area.rail.cars.includes(C.id)) v.toRail(area.rail.ends[0]);
+          if (calm) { quiet = ''; tell(''); } else say('');
           sel.value = quick.value = path;
           quick.lastChild.hidden = false;
           panel();
-          stage.querySelectorAll('.hint:not(.note)').forEach(x => x.remove());
           check();
+          if (calm) return;
+          stage.querySelectorAll('.hint:not(.note)').forEach(x => x.remove());
           v.setFollow(true);
-        } catch (e) { console.error(e); if (my === route) { say('車輛載入失敗：' + e.message); if (!v.car) sel.value = quick.value = ''; } }
+        } catch (e) { console.error(e); if (calm) { quiet = ''; tell(''); } else if (my === route) { say('車輛載入失敗：' + e.message); if (!v.car) sel.value = quick.value = ''; } }
         finally { sel.disabled = quick.disabled = false; }
       };
       sel.onchange = () => { sel.blur(); put(sel.value); };
@@ -442,6 +468,7 @@
       rot.onchange = () => rot.blur();
       rot.oninput = () => { if (!v.car) return; v.car.pose[3] = rot.value * Math.PI / 180; v.touch(); check(); };
       up.insertBefore(quick, pick.nextSibling);
+      if (area.rail && area.rail.auto) { const c = cars.find(x => x.id === area.rail.auto); parked = c ? () => v.car ? null : put(c.path, true) : parked; }
       side.append(h('section', {}, h('h2', {}, '放一台車進來開'), h('div', { class: 'place' }, h('label', {}, '車輛', sel), h('label', {}, '轉方向', rot), state, h('p', { class: 'tip' }, '電腦按方向鍵開車，手機推搖桿。左下角可以切換「開車」和「走路」。拖曳空白處可以換角度看。'))));
     }
 
