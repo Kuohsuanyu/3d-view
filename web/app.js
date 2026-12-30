@@ -5,7 +5,7 @@
   const TYPES = { field: ['場域', 'Fields', 'fields'], vehicle: ['車輛', 'Vehicles', 'vehicles'] };
   const SWATCH = ['#c8102e', '#f2b807', '#e8641b', '#1f6f3a', '#1557a8', '#e9e6da', '#8a9199', '#24282c'];
   const vault = window.IvwVault || null;      // 有密碼的展示網頁才有，負責解密
-  let catalog = null, viewer = null, route = 0;
+  let catalog = null, viewer = null, route = 0, settle = null;      // settle：離開目前頁面前要做的事
 
   /** 建立元素；文字一律當純文字處理 */
   function h(tag, attrs, ...kids) {
@@ -80,8 +80,8 @@
 
   // 記住正在開高清版。手機記憶體不夠時整頁會被關掉，這個記號會留著，下次就只用標準版
   const risk = {
-    get: k => { try { return localStorage.getItem('ivw-try-' + k); } catch (e) { return null; } },
-    set: (k, v) => { try { if (v) localStorage.setItem('ivw-try-' + k, v); else localStorage.removeItem('ivw-try-' + k); } catch (e) { /* 不能存就算了 */ } }
+    get: k => { try { return localStorage.getItem('ivw-try2-' + k); } catch (e) { return null; } },
+    set: (k, v) => { try { if (v) localStorage.setItem('ivw-try2-' + k, v); else localStorage.removeItem('ivw-try2-' + k); } catch (e) { /* 不能存就算了 */ } }
   };
 
   function stopPage(title, ...lines) { app.replaceChildren(h('div', { class: 'stop' }, h('h1', {}, title), lines.map(t => h('p', {}, t)))); }
@@ -202,11 +202,12 @@
 
     // 上方：版本、換色、全螢幕
     let current = null, spin = null, chase = () => {}, lit = () => {}, panel = () => {}, parked = () => {};
-    // 用資產指定的預設版本；它是高清版時先顯示標準版，讓人馬上看得到東西，再在背景換上去
+    // 一律直接開資產指定的預設版本（場域是高清）；標準版只在省流量或裝置跑不動時用
     const best = bestOf(V);
     const safe = safeOf(V), first = safe || best;
     let failed = !!safe && risk.get(A.id) === best.id, turn = 0, trying = false, weak = failed;       // weak：這台裝置只用標準版，放進來的車也一樣
     const mark = on => { trying = on; if (safe) risk.set(A.id, on || failed ? best.id : ''); };
+    settle = () => mark(false);                  // 還沒開完就換頁不是當掉，下次照樣開高清
     const lost = () => {                         // 顯示晶片放不下高清版：記下來，重開就用標準版
       if (!safe || failed || !(trying || current === best)) return false;
       failed = true;
@@ -276,19 +277,6 @@
         if (what) tell(what + '沒有載完，請再按一次。', 7000); else if (soft) tell('高清版沒有載完，先用標準版。可以從左上角再選一次。', 7000); else say(ver.name + '載入失敗：' + e.message + ' 可以從左上角再選一次。');
         return false;
       }
-    }
-
-    /** 標準版出來後，這台裝置跑得動才換成高清版 */
-    async function upgrade() {
-      const slow = '這台裝置比較慢，先用標準版。左上角可以改選高清。';
-      if (thrifty) { weak = true; return tell('手機開了省流量或網路很慢，先用標準版。左上角可以改選高清。', 6000); }
-      if (failed) return tell('這台裝置開高清版時中斷過，先用標準版。左上角可以再選。', 7000);
-      if (navigator.deviceMemory < 3) { weak = true; return tell(slow, 7000); }
-      const no = turn;
-      const ms = await v.pace();
-      if (my !== route || no !== turn) return;
-      if (ms > 90) { weak = true; return tell(slow, 7000); }
-      if (await load(best.id, true)) await watch(slow);
     }
 
     /** 換上高清版後太慢，就退回標準版 */
@@ -466,13 +454,17 @@
       };
       setMode(first);
       v.spin = auto;
-      const sharpest = need(A, entry.path, best.layers), instant = !!safe && !failed && !thrifty && sharpest.every(x => ahead.part(x.url) > .4);      // 高清版已經預先載好，或快好了：直接開高清
+      const instant = !failed && !thrifty;      // 直接開高清；只有省流量，或這台裝置上次開高清時當掉，才用標準版
+      const cover = picture(h('img', { class: 'cover', alt: '' }), 'src', dir + V.thumb);      // 等的時候先看封面
+      stage.prepend(cover);
       load(instant ? best.id : first.id).then(async ok => {
+        if (ok === false && instant && safe && my === route) ok = await load(safe.id);      // 高清載不下來：先給標準版
+        cover.classList.add('gone');
+        setTimeout(() => cover.remove(), 500);
         if (!ok || my !== route) return;
-        if (safe && !instant && !failed && !thrifty) ahead.add(sharpest, true);
         await parked();
         if (my !== route) return;
-        if (instant) await watch('這台裝置比較慢，改用標準版。左上角可以改選高清。'); else if (safe) await upgrade();
+        if (safe) { if (current === best) await watch('這台裝置比較慢，改用標準版。左上角可以改選高清。'); else tell(failed ? '這台裝置開高清版時中斷過，先用標準版。左上角可以再選。' : thrifty ? '手機開了省流量或網路很慢，先用標準版。左上角可以改選高清。' : '高清版沒有載完，先用標準版。左上角可以再選一次。', 7000); weak = weak || thrifty; }
         if (my !== route || thrifty) return;
         const S = M ? [...(M.flock ? M.flock.files : []), ...(M.tomato ? M.tomato.files : []), ...(M.litter ? [M.litter.mesh, M.litter.color, M.litter.normal] : [])] : [];      // 開關要用的檔也先載好，按下去就有
         ahead.add(need(A, entry.path, S.map(file => ({ file }))));
@@ -774,6 +766,7 @@
   async function go() {
     const my = ++route, p = location.hash.replace(/^#\/?/, '');
     document.body.classList.remove('in-asset');
+    if (settle) { settle(); settle = null; }
     if (viewer) { viewer.destroy(); viewer = null; }
     window.IVW = null;
     newer();
