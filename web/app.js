@@ -241,7 +241,7 @@
 
     if (v) {
       v.dimBox = V.box;
-      v.shadow = A.type === 'vehicle' ? V.box : null;
+      v.shadow = A.type === 'vehicle' && !(A.placement || {}).hang_m ? V.box : null;      // 吊著的車腳下沒有影子
       v.recolor = V.recolor;
       v.spinRange = V.spin_range || null;
       v.limit = A.type === 'vehicle' ? { near: .25, far: 12, box: [-1.5, -1.5, -.2, 1.5, 1.5, 1.6].map((x, i) => x * Math.max(1, A.dimensions_m.length / 1.5)) }
@@ -359,6 +359,13 @@
       v.area = b || null;
       check = () => {
         if (!v.car) return;
+        if (v.car.hang) {                          // 吊在軌道上的車：地上的東西擋不到它，不比對障礙
+          v.carState = { hit: false, text: '吊掛，離地 ' + v.car.hang.toFixed(2) + ' 公尺｜' + sizeText };
+          state.className = 'state ok';
+          state.textContent = name + '：吊在軌道的高度，最低點離地約 ' + v.car.hang.toFixed(2) + ' 公尺。沒有比對高處的橫梁和管線。';
+          rot.value = Math.round(v.car.pose[3] * 180 / Math.PI);
+          return;
+        }
         const Q = corners(v.car.box, v.car.pose), hit = (area.obstacles || []).find(o => overlap(Q, o.rect));
         const out = b && Q.some(q => q[0] < b[0] || q[0] > b[2] || q[1] < b[1] || q[1] > b[3]);
         const bad = hit ? '碰到' + hit.name : out ? '超出室內範圍' : area.occupancy && blocked(area.occupancy, v.car.box, v.car.pose) ? '碰到現場的東西' : '';
@@ -387,13 +394,13 @@
           C.dir = dir2;
           let ver = C.preview.versions.find(x => x.place) || C.preview.versions[0];
           if (weak) ver = C.preview.versions.filter(x => x.layers[0].type === ver.layers[0].type).reduce((a, x) => x.mb < a.mb ? x : a, ver);
-          const s = area.spawn || [0, 0, 0], d2 = C.dimensions_m;
+          const hang = (C.placement || {}).hang_m || 0, s = (hang && (area.hang || {})[C.id]) || area.spawn || [0, 0, 0], d2 = C.dimensions_m;
           text.dataset.t = '載入' + C.name.zh;
           say(text.dataset.t + '…', 0);
           name = C.name.zh;
           wide = d2.width;
           sizeText = dimText(d2);
-          if (!await v.placeCar(layersOf(C, ver), C.preview.box, [s[0], s[1], area.floor_z || 0, s[2] * Math.PI / 180])) return;
+          if (!await v.placeCar(layersOf(C, ver), C.preview.box, [s[0], s[1], (area.floor_z || 0) + hang, s[2] * Math.PI / 180], hang)) return;
           say('');
           sel.value = quick.value = path;
           quick.lastChild.hidden = false;

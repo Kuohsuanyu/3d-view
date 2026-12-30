@@ -322,14 +322,14 @@ void main(){
       return true;
     }
 
-    /** 放一台車進來。box：[x0,y0,z0,x1,y1,z1]，pose：[x,y,z,角度] */
-    async placeCar(layers, box, pose) {
+    /** 放一台車進來。box：[x0,y0,z0,x1,y1,z1]，pose：[x,y,z,角度]，hang：吊著的車，最低點離地幾公尺（停在地上是 0） */
+    async placeCar(layers, box, pose, hang = 0) {
       this.carToken = (this.carToken || 0) + 1;
       const t = this.carToken, L = await Promise.all(layers.map(l => this.layer(l)));
       if (t !== this.carToken || this.dead) { L.forEach(l => l.mesh && this.freeMesh(l.mesh)); return false; }
       this.dropCar();
       this.setSlot(1, this.parts(L));
-      this.car = { pose: [...pose], box, meshes: L.filter(l => l.mesh).map(l => l.mesh) };
+      this.car = { pose: [...pose], box, hang, meshes: L.filter(l => l.mesh).map(l => l.mesh) };
       this.touch();
       return true;
     }
@@ -715,7 +715,7 @@ void main(){
       if (sb && e[2] > .02) {        // 腳下的影子
         const s = this.car && this.main.length ? this.car.pose : zero, q = .3, g = .012;
         gl.uniform1f(u.mode, 3);
-        gl.uniform4f(u.O, s[0], s[1], s[2], s[3]);
+        gl.uniform4f(u.O, s[0], s[1], s[2] - (s === zero ? 0 : this.car.hang), s[3]);
         gl.bindVertexArray(this.quad);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.quadP);
         gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([sb[0] - q, sb[1] - q, g, sb[3] + q, sb[1] - q, g, sb[3] + q, sb[4] + q, g, sb[0] - q, sb[4] + q, g]), gl.DYNAMIC_DRAW);
@@ -768,7 +768,7 @@ void main(){
         c.fillText(t, cx, cy);
       };
       if (this.car && this.carState) {
-        const { pose: p, box: b } = this.car, cs = Math.cos(p[3]), sn = Math.sin(p[3]), g = p[2] + .02, col = this.carState.hit ? '#c8102e' : '#0b7a4b';
+        const { pose: p, box: b } = this.car, cs = Math.cos(p[3]), sn = Math.sin(p[3]), g = p[2] - this.car.hang + .02, col = this.carState.hit ? '#c8102e' : '#0b7a4b';
         const q = [[b[0], b[1]], [b[3], b[1]], [b[3], b[4]], [b[0], b[4]]].map(([a, d]) => [p[0] + cs * a - sn * d, p[1] + sn * a + cs * d, g]);
         q.forEach((a, i) => line(a, q[(i + 1) % 4], col, 2.5));
         const m = P([p[0], p[1], p[2] + b[5] + .3]);
