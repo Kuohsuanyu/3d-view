@@ -75,12 +75,12 @@ void main(){          // 掃描沒拍到的天空：由地平線的淡藍到頭�
 
   const MESH_VS = `#version 300 es
 precision highp float;uniform mat4 V;uniform vec2 F,S;uniform vec4 O;
-in vec3 p;in vec4 c;in vec2 t;out vec4 vc;out vec2 vt;out vec3 wp,lp;${PROJ}
-void main(){float cs=cos(O.w),sn=sin(O.w);wp=vec3(cs*p.x-sn*p.y,sn*p.x+cs*p.y,p.z)+O.xyz;lp=p;vc=c;vt=t;gl_Position=proj((V*vec4(wp,1.)).xyz);}`;
+in vec3 p;in vec4 c;in vec2 t,nr;out vec4 vc;out vec2 vt;out vec3 wp,lp,nn;${PROJ}
+void main(){float cs=cos(O.w),sn=sin(O.w);vec3 m=vec3(nr,1.-abs(nr.x)-abs(nr.y));if(m.z<0.)m.xy=(1.-abs(m.yx))*vec2(m.x<0.?-1.:1.,m.y<0.?-1.:1.);nn=vec3(cs*m.x-sn*m.y,sn*m.x+cs*m.y,m.z);wp=vec3(cs*p.x-sn*p.y,sn*p.x+cs*p.y,p.z)+O.xyz;lp=p;vc=c;vt=t;gl_Position=proj((V*vec4(wp,1.)).xyz);}`;
   const MESH_FS = `#version 300 es
 precision highp float;uniform sampler2D X;uniform float mode,clipZ,alpha;uniform vec3 eye;
-uniform vec4 PC[32];uniform vec3 PQ[96];uniform vec3 G,mat,lampC;uniform vec2 lamp;uniform int part,lampId;
-in vec4 vc;in vec2 vt;in vec3 wp,lp;out vec4 o;
+uniform vec4 PC[32];uniform vec3 PQ[96];uniform vec3 G,mat,lampC;uniform vec2 lamp;uniform int part,lampId;uniform float smo;
+in vec4 vc;in vec2 vt;in vec3 wp,lp,nn;out vec4 o;
 ${DYE}
 vec3 room(vec3 r,float f){          // 反射到的攝影棚：下暗上亮，加兩片柔光燈
   float h=mix(.16,.62,smoothstep(-.5-f,.5+f,r.z));
@@ -95,14 +95,15 @@ void clean(vec3 n,vec3 v){          // 乾淨的模型：vc.a 是角落的明暗
   b*=b;vec3 r=reflect(-v,n);float q=dot(n,v),fr=pow(1.-max(q,0.),5.);
   if(mat.x>.6)b*=.965+.07*ns(lp*vec3(60.,60.,900.));       // 拉絲的細紋
   float l=.30+.42*max(dot(n,normalize(vec3(.45,-.35,.82))),0.)+.20*max(dot(n,normalize(vec3(-.5,.75,.25))),0.)+.20*max(q,0.);
-  vec3 e=room(r,mat.y);vec3 F0=mix(vec3(.04),b,mat.x);
-  vec3 c=b*l*(1.-.62*mat.x)+(F0+(1.-F0)*fr*(1.-mat.y)*.6)*e*mix(.55*(1.-mat.y),1.05,mat.x);
+  vec3 e=room(r,mat.y);if(smo>.5)e+=vec3(.90,.95,1.)*(1.-mat.y)*(.55*smoothstep(-.02,.03,r.z)+.8*smoothstep(.80,.86,r.z)*(1.-smoothstep(.93,.97,r.z)))-.30;      // 平滑的烤漆：地平線和頂燈的倒影
+  vec3 F0=mix(vec3(.04),b,mat.x);
+  vec3 c=b*l*(1.-.62*mat.x)+(F0+(1.-F0)*fr*(1.-mat.y)*.6)*max(e,0.)*mix((smo>.5?1.05:.55)*(1.-mat.y),1.05,mat.x);
   if(lamp.y>0.){vec3 L=lampId>=0&&PC[lampId].a>0.?dye(lampId,lp):lampC;float d=lp.z-lamp.x;c+=L*L*(b*.75+.05*mat.x)*exp(-abs(d)/lamp.y)*(d>0.?.62:.85);}      // 燈條照到旁邊的光
   c=sqrt(clamp(c*mix(.25,1.,vc.a),0.,1.));
   float a=alpha<1.?clamp(alpha+.5*fr+.10*smoothstep(.8,1.2,e.g),0.,.85):1.;o=vec4(c*a,a);
 }
 void main(){
-  if(mode>3.5){vec3 n=normalize(cross(dFdx(wp),dFdy(wp))),v=normalize(eye-wp);clean(dot(n,v)<0.?-n:n,v);return;}
+  if(mode>3.5){vec3 n=normalize(smo>.5?nn:cross(dFdx(wp),dFdy(wp))),v=normalize(eye-wp);clean(dot(n,v)<0.?-n:n,v);return;}
   if(mode<1.5&&wp.z>clipZ)discard;
   if(mode>2.5){vec2 h=.5-abs(vt-.5);vec2 s=smoothstep(0.,.32,h);float a=.42*s.x*s.y;o=vec4(vec3(.08,.09,.11)*a,a);return;}
   vec3 n=normalize(cross(dFdx(wp),dFdy(wp)));vec3 v=normalize(eye-wp);if(dot(n,v)<0.)n=-n;
@@ -110,6 +111,19 @@ void main(){
   if(mode<1.5){o=vec4(vc.rgb*l*alpha,alpha);return;}
   vec3 g=vt.x<0.?vec3(.13,.135,.14)*l:texture(X,vt).rgb*(.8+.25*l);o=vec4(g,1);
 }`;
+
+  // 一大群同樣的東西（模擬雞、番茄）：I＝位置和朝向，J＝大小、目前姿勢、下一個姿勢、混合量
+  const CROWD_VS = `#version 300 es
+precision highp float;uniform mat4 V;uniform vec2 F,S;uniform float blob;in vec3 p,p1,p2,p3,n0,n1,n2,n3;in vec4 c,I,J;out vec4 vc;out vec3 wp,nn;${PROJ}
+void main(){vec3 a=p,n=n0;if(blob<=0.){vec4 w=vec4(equal(vec4(0,1,2,3),vec4(J.y)))*(1.-J.w)+vec4(equal(vec4(0,1,2,3),vec4(J.z)))*J.w;a=p*w.x+p1*w.y+p2*w.z+p3*w.w;n=n0*w.x+n1*w.y+n2*w.z+n3*w.w;}
+else{a=p*blob;n=p;}
+float cs=cos(I.w),sn=sin(I.w);wp=vec3(cs*a.x-sn*a.y,sn*a.x+cs*a.y,a.z)*J.x+I.xyz;if(blob>0.)wp.z+=.012;nn=blob<=0.?vec3(cs*n.x-sn*n.y,sn*n.x+cs*n.y,n.z):n;vc=c;gl_Position=proj((V*vec4(wp,1.)).xyz);}`;
+  const CROWD_FS = `#version 300 es
+precision highp float;uniform vec3 eye;uniform float blob,gloss;in vec4 vc;in vec3 wp,nn;out vec4 o;
+void main(){if(blob>0.){o=vec4(0,0,0,.42*exp(-3.6*dot(nn.xy,nn.xy)));return;}
+vec3 n=normalize(nn),v=normalize(eye-wp),b=vc.rgb*vc.rgb;float q=max(dot(n,v),0.),u=.5+.5*n.z;
+vec3 c=b*(mix(.22,.80,u)+.16*q);c+=gloss*(pow(max(dot(n,normalize(v+vec3(.1,.15,1.))),0.),60.)*.5+pow(1.-q,4.)*.10*u);
+o=vec4(sqrt(clamp(c*mix(.35,1.,vc.a),0.,1.)),1);}`;
 
   return class {
     constructor(box, opts) {
@@ -129,6 +143,9 @@ void main(){
       this.PS = this.prog(SPLAT_VS, SPLAT_FS);
       this.PM = this.prog(MESH_VS, MESH_FS);
       this.PB = this.prog(SKY_VS, SKY_FS);
+      this.PC = null;               // 用到模擬的東西時才編譯
+      this.crowds = {};
+      this.sim = null;              // 每隔一小段時間呼叫一次，讓模擬的東西動
       this.sky = false;             // 戶外：掃描沒拍到的天空補成藍天
       this.lift = null;             // 可以升降的管線：{ lines: [{split, top, down}], at 目前放下的比例, to 目標 }
       this.pos = { az: .75, el: .42, dist: 3, tg: [0, 0, .3] };
@@ -179,7 +196,7 @@ void main(){
         if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o));
         gl.attachShader(p, o);
       }
-      ['q', 'i', 'p', 'c', 't'].forEach((n, k) => gl.bindAttribLocation(p, [0, 1, 0, 1, 2][k], n));
+      ['q', 'i', 'p', 'c', 't', 'nr', 'n0', 'p1', 'p2', 'p3', 'n1', 'n2', 'n3', 'I', 'J'].forEach((n, k) => gl.bindAttribLocation(p, [0, 1, 0, 1, 2, 3, 3, 4, 5, 6, 7, 8, 9, 10, 11][k], n));
       gl.linkProgram(p);
       if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
       const u = {};
@@ -328,9 +345,10 @@ void main(){
       } else {
         bufs.push(this.buf(A, r.col, 1, 4, gl.UNSIGNED_BYTE, true));
         bufs.push(this.buf(gl.ELEMENT_ARRAY_BUFFER, r.idx));
+        if (r.nrm) bufs.push(this.buf(A, r.nrm, 3, 2, gl.SHORT, true));
       }
       gl.bindVertexArray(null);
-      return { mesh: { vao, bufs, texture, n: r.D.n, groups: r.D.groups, lamp: r.D.lamp } };
+      return { mesh: { vao, bufs, texture, n: r.D.n, groups: r.D.groups, lamp: r.D.lamp, smooth: !!r.nrm } };
     }
 
     freeMesh(m) {
@@ -390,6 +408,54 @@ void main(){
     }
 
     touch() { this.dirty = true; this.last = null; }
+
+    /** 平滑的法線：同一個位置的面平均 */
+    static normals(P, idx) {
+      const n = P.length / 3, map = new Map(), id = new Uint32Array(n), N = new Float32Array(n * 3), out = new Int8Array(n * 4);
+      for (let i = 0; i < n; i++) { const k = Math.round(P[i * 3] * 2e4) + ',' + Math.round(P[i * 3 + 1] * 2e4) + ',' + Math.round(P[i * 3 + 2] * 2e4); if (!map.has(k)) map.set(k, i); id[i] = map.get(k); }
+      for (let t = 0; t < idx.length; t += 3) {
+        const [a, b, c] = [idx[t] * 3, idx[t + 1] * 3, idx[t + 2] * 3], u = [0, 1, 2].map(k => P[b + k] - P[a + k]), w = [0, 1, 2].map(k => P[c + k] - P[a + k]);
+        const x = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+        for (const v of [a, b, c]) for (let k = 0; k < 3; k++) N[id[v / 3] * 3 + k] += x[k];
+      }
+      for (let i = 0; i < n; i++) { const j = id[i] * 3, l = Math.hypot(N[j], N[j + 1], N[j + 2]) || 1; for (let k = 0; k < 3; k++) out[i * 4 + k] = Math.round(N[j + k] / l * 127); }
+      return out;
+    }
+
+    /** 加一群東西。files：一個網格，或四個頂點順序相同的姿勢。回傳 { set(I, J, n) }；set 之後才看得到 */
+    async crowd(name, files, o = {}) {
+      const L = await Promise.all(files.map(f => this.ask('mesh', f)));
+      if (this.dead) return null;
+      const gl = this.gl, A = gl.ARRAY_BUFFER;
+      this.PC = this.PC || this.prog(CROWD_VS, CROWD_FS);
+      this.dropCrowd(name);
+      const X = { n: 0, o, bufs: [], vao: gl.createVertexArray(), blob: null, count: L[0].idx.length }, keep = b => { X.bufs.push(b); return b; };
+      gl.bindVertexArray(X.vao);
+      L.forEach((r, k) => { keep(this.buf(A, r.P, [0, 4, 5, 6][k], 3, gl.FLOAT)); keep(this.buf(A, this.constructor.normals(r.P, r.idx), [3, 7, 8, 9][k], 3, gl.BYTE, true)); gl.vertexAttribPointer([3, 7, 8, 9][k], 3, gl.BYTE, true, 4, 0); });
+      keep(this.buf(A, L[0].col, 1, 4, gl.UNSIGNED_BYTE, true));
+      X.I = keep(this.buf(A, null, 10, 4, gl.FLOAT, false, 1));
+      X.J = keep(this.buf(A, null, 11, 4, gl.FLOAT, false, 1));
+      keep(this.buf(gl.ELEMENT_ARRAY_BUFFER, L[0].idx));
+      if (o.shadow) {
+        X.blob = gl.createVertexArray();
+        gl.bindVertexArray(X.blob);
+        keep(this.buf(A, new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 0, 3, gl.FLOAT));
+        for (const [b, k] of [[X.I, 10], [X.J, 11]]) { gl.bindBuffer(A, b); gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 0, 0); gl.vertexAttribDivisor(k, 1); }
+      }
+      gl.bindVertexArray(null);
+      this.crowds[name] = X;
+      X.set = (I, J, n) => { gl.bindBuffer(A, X.I); gl.bufferData(A, I, gl.DYNAMIC_DRAW); gl.bindBuffer(A, X.J); gl.bufferData(A, J, gl.DYNAMIC_DRAW); X.n = n; this.dirty = true; };
+      return X;
+    }
+
+    dropCrowd(name) {
+      const X = this.crowds[name], gl = this.gl;
+      if (!X) return;
+      X.bufs.forEach(b => gl.deleteBuffer(b));
+      [X.vao, X.blob].forEach(a => a && gl.deleteVertexArray(a));
+      delete this.crowds[name];
+      this.dirty = true;
+    }
 
     /** 連畫 30 格，回傳一格要幾毫秒（中位數）。用來判斷這台裝置跑不跑得動更清楚的版本 */
     pace() { return new Promise(ok => { this.test = { ok, g: [] }; }); }
@@ -769,6 +835,9 @@ void main(){
       this.settle(dt);
       const H = this.lift;
       if (H && H.at !== H.to) { H.at += clamp(H.to - H.at, -.4 * dt, .4 * dt); this.touch(); if (H.at === H.to && this.o.onCar) this.o.onCar(); }
+      this.simT = this.sim ? (this.simT || 0) + dt : 0;
+      const stir = this.simT > .032;
+      if (stir) { this.sim(this.simT); this.simT = 0; }
       // 慢的電腦：動的時候降解析度，停下來再補清楚
       if (this.dirty && this.moving) {
         this.avg = (this.avg || 16) * .9 + Math.min(gap, 200) * .1;
@@ -778,6 +847,7 @@ void main(){
       }
       if (this.dirty) { this.moving = true; this.idle = ts; }
       else if (this.moving && ts - this.idle > 220) { this.moving = false; if (this.scale < 1) this.dirty = true; }
+      if (stir) this.dirty = true;            // 雞在動不算鏡頭在動，畫面維持清楚
       const cw = this.cv.clientWidth, ch = this.cv.clientHeight;
       if (!cw || !ch) return;
       if (this.wait) {
@@ -867,6 +937,7 @@ void main(){
         gl.uniform4fv(u.O, pose);
         if (clean(m)) {
           const L = m.lamp;
+          gl.uniform1f(u.smo, m.smooth ? 1 : 0);
           dyes(meshes === this.main && this.recolor);
           gl.uniform2f(u.lamp, L ? L.z : 0, L ? L.fall : 0);
           gl.uniform1i(u.lampId, L ? L.part : -1);
@@ -903,6 +974,13 @@ void main(){
         gl.depthMask(true);
       }
       if (this.car) pass(this.car.meshes, this.car.pose, false);
+      const herd = Object.values(this.crowds).filter(c => c.n);
+      if (herd.length) {
+        u = use(this.PC);
+        gl.uniform3fv(u.eye, e);
+        gl.uniform1f(u.blob, 0);
+        herd.forEach(c => { gl.uniform1f(u.gloss, c.o.gloss || 0); gl.bindVertexArray(c.vao); gl.drawElementsInstanced(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0, c.n); });
+      }
       if (this.ready) {
         u = use(this.PS);
         gl.uniform1i(u.T0, 0);
@@ -921,6 +999,11 @@ void main(){
         gl.bindVertexArray(this.vaoS);
         gl.drawArraysInstanced(gl.TRIANGLE_FAN, 0, 4, this.ready);
         gl.activeTexture(gl.TEXTURE0);
+      }
+      if (herd.some(c => c.blob)) {  // 腳下的影子：蓋在實拍的地面上
+        u = use(this.PC);
+        gl.depthMask(false);
+        herd.forEach(c => { if (c.blob) { gl.uniform1f(u.blob, c.o.shadow); gl.bindVertexArray(c.blob); gl.drawArraysInstanced(gl.TRIANGLE_FAN, 0, 4, c.n); } });
       }
       u = use(this.PM);              // 玻璃、屋面最後畫
       gl.uniform3fv(u.eye, e);

@@ -126,7 +126,8 @@
     const phone = matchMedia('(pointer: coarse)').matches, O = V.outdoor || null;      // outdoor：另外載入的外部環境
     let out = false, picked = '';
     const sharp = ver => O && ver.id === V.default && !phone ? O.hd : O && O.lite;
-    const shown = ver => out && !ver.outside ? layersOf(A, { layers: ver.layers.filter(l => l.file !== O.replace).concat(sharp(ver)) }) : layersOf(A, ver);
+    const M = V.sim || null, add = { litter: false };      // sim：疊在實拍上的模擬東西（墊料、雞、番茄）
+    const shown = ver => layersOf(A, { layers: (out && !ver.outside ? ver.layers.filter(l => l.file !== O.replace).concat(sharp(ver)) : ver.layers).concat(add.litter && !ver.outside ? [{ type: 'splat', file: M.litter.file }] : []) });
     A.dir = dir;
     const bar = h('b'), text = h('span', { role: 'status' }), msg = h('div', { class: 'msg' }, text, h('i', {}, bar));
     const say = (t, p) => { msg.hidden = !t; text.textContent = t || ''; bar.parentNode.hidden = p === undefined; bar.style.width = (p || 0) * 100 + '%'; };
@@ -245,6 +246,74 @@
       if (await load(safe.id, true)) tell(slow, 7000);
     }
 
+    /** 疊在實拍場域上的模擬東西。預設都關著，打開才下載 */
+    function simulate(calm) {
+      const sizes = L => ' ' + Math.max(.1, L.reduce((a, l) => a + ((A.files.find(f => f.path === l) || {}).bytes || 0), 0) / 1e6).toFixed(1) + ' MB';
+      const choose = (name, states, run) => {        // 下方的開關鈕，和右側的選單連在一起
+        let last = states[states.length > 2 ? 2 : 1].at, now = 0;
+        const list = h('select', { onchange: e => { e.target.blur(); set(+e.target.value); } }, states.map(s => h('option', { value: s.at }, s.name)));
+        const btn = toggle(name, false, s => set(s ? last : 0));
+        const set = async at => {
+          if (at) last = at;
+          list.value = at; press(btn, !!at);
+          btn.disabled = list.disabled = true;
+          try { await run(at); now = at; } catch (e) { console.error(e); list.value = now; press(btn, !!now); tell(name + '沒有載完，請再按一次。', 6000); }
+          btn.disabled = list.disabled = false;
+        };
+        btn.classList.add('sim'); down.insertBefore(btn, down.querySelector('button:not(.out):not(.sim)'));        // 排在視角前面
+        gear.push(h('label', {}, name, list));
+      };
+      let flock = null, ground = null;
+      if (M.flock) {
+        const F = M.flock, files = F.files.map(f => dir + f);
+        const people = () => {                       // 雞會讓開的點：走路的人，或正在開的車
+          const c = v.car, q = [];
+          if (c && !c.hang) { const [x, y, , a] = c.pose, B = c.box; for (let k = B[0]; k <= B[3] + .3; k += .45) q.push([x + Math.cos(a) * Math.min(k, B[3]), y + Math.sin(a) * Math.min(k, B[3]), (B[4] - B[1]) / 2]); }
+          if (v.inside && !v.follow) { const e = v.cam().e; q.push([e[0], e[1], 0]); }
+          return q;
+        };
+        choose(F.name, [{ at: 0, name: '關' }, ...F.states], async n => {
+          flock = null; v.sim = null;
+          if (!n) return v.dropCrowd('flock');
+          tell('載入模擬雞…');
+          const [X, G] = await Promise.all([v.crowd('flock', files, { shadow: .17 }), ground || json(dir + F.ground)]);
+          if (!X || my !== route) return;
+          ground = G;
+          flock = IvwFlock.create({ n, area: F.area, occupancy: (A.placement || {}).occupancy, ground: G, pans: G.pans });
+          flock.litter = add.litter;
+          const I = new Float32Array(flock.n * 4), J = new Float32Array(flock.n * 4);
+          v.sim = dt => {
+            flock.step(dt, people());
+            const D = flock.data, X2 = flock.mix;
+            for (let i = 0; i < flock.n; i++) { for (let k = 0; k < 4; k++) I[i * 4 + k] = D[i * 6 + k]; J[i * 4] = D[i * 6 + 4]; J[i * 4 + 1] = flock.base[i]; J[i * 4 + 2] = X2[i * 2]; J[i * 4 + 3] = X2[i * 2 + 1]; }
+            X.set(I, J, flock.n);
+          };
+          v.sim(calm ? 0 : .05);
+          if (calm) v.sim = null;                    // 系統設定了減少動態效果：雞站著不動
+          tell('');
+        });
+      }
+      if (M.litter) choose(M.litter.name, [{ at: 0, name: '關' }, { at: 1, name: '鋪上' }], async n => {
+        add.litter = !!n;
+        if (flock) flock.litter = add.litter;
+        if (!await load(picked || (current || first).id, true, M.litter.name)) { add.litter = !n; throw new Error('墊料'); }
+      });
+      if (M.tomato) {
+        const F = M.tomato;
+        let rows = null;
+        choose(F.name, [{ at: 0, name: '關' }, ...F.states], async n => {
+          if (!n) return F.files.forEach((_, k) => v.dropCrowd('fruit' + k));
+          tell('載入模擬番茄…');
+          const L = await Promise.all([rows || json(dir + F.rows), ...F.files.map((f, k) => v.crowds['fruit' + k] || v.crowd('fruit' + k, [dir + f], { gloss: k < 3 ? .5 : 0 }))]);
+          rows = L.shift();
+          const D = IvwTomato.create({ rows, amount: n }).data, pick2 = F.files.map(() => []);
+          for (let i = 0; i < D.length; i += 6) pick2[D[i + 5]].push(i);
+          L.forEach((X, k) => { const q = pick2[k], I = new Float32Array(q.length * 4), J = new Float32Array(q.length * 4); q.forEach((i, m) => { for (let a = 0; a < 4; a++) I[m * 4 + a] = D[i + a]; J[m * 4] = D[i + 4]; }); X.set(I, J, q.length); });
+          tell('');
+        });
+      }
+    }
+
     if (v) {
       v.dimBox = V.box;
       v.shadow = A.type === 'vehicle' && !(A.placement || {}).hang_m ? V.box : null;      // 吊著的車腳下沒有影子
@@ -288,6 +357,7 @@
         up.insertBefore(pair[0], pick.nextSibling);
         gear.push(h('label', {}, F.name, pair[1]));
       }
+      if (M) simulate(calm);
       const hint = h('p', { class: 'hint' }, matchMedia('(pointer: coarse)').matches ? '搖桿走路，單指拖曳轉頭' : '方向鍵走路，滑鼠拖曳轉頭');
       v.cv.addEventListener('pointerdown', () => hint.remove(), { once: true });
       let mode = null;

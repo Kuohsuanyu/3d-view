@@ -82,7 +82,9 @@ function mesh(u) {
   if (magic === 'IVWT') return { D, P, uv: new Uint16Array(u.buffer.slice(o, o + n * 4)) };
   const col = new Uint8Array(u.buffer.slice(o, o + n * 4));
   o += n * 4;
-  return { D, P, col, idx: new Uint32Array(u.buffer.slice(o, o + D.nf * 12)) };
+  const idx = new Uint32Array(u.buffer.slice(o, o + D.nf * 12));
+  o += D.nf * 12;
+  return { D, P, col, idx, nrm: D.normals ? new Int16Array(u.buffer.slice(o, o + n * 4)) : null };
 }
 
 let bin = new Uint16Array(0), src = new Uint32Array(0), depth = new Float32Array(0), spare = null;   // 重複使用，手機記憶體才不會一直長
@@ -146,7 +148,7 @@ onmessage = async ev => {
       postMessage({ type: 'done', id: q.id, r }, [r.X.buffer, r.P.buffer]);
     } else {
       const r = mesh(u);
-      postMessage({ type: 'done', id: q.id, r }, [r.P.buffer, (r.uv || r.col).buffer, ...(r.idx ? [r.idx.buffer] : [])]);
+      postMessage({ type: 'done', id: q.id, r }, [r.P.buffer, (r.uv || r.col).buffer, ...(r.idx ? [r.idx.buffer] : []), ...(r.nrm ? [r.nrm.buffer] : [])]);
     }
   } catch (err) {
     postMessage({ type: 'error', id: q.id, message: String(err.message || err) });
