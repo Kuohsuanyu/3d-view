@@ -29,10 +29,10 @@
   const json = u => { if (!known.has(u)) { const p = fetchJson(u); known.set(u, p); p.catch(() => known.delete(u)); } return known.get(u); };
 
   // ---------- 預先載入：在首頁就先下載，點進去時大多已經好了。只放在記憶體，進了別的項目或離開網頁就清掉 ----------
-  const net = navigator.connection || {}, thrifty = !!net.saveData || net.type === 'cellular' || /2g|3g/.test(net.effectiveType || '');      // 行動網路或很慢：只先載標準版
+  const net = navigator.connection || {}, thrifty = !!net.saveData || /2g/.test(net.effectiveType || '');      // 手機自己開了省流量，或網路慢到不行，才只用標準版
   const handy = matchMedia('(pointer: coarse)').matches;
   const ahead = (() => {
-    const LIMIT = (thrifty || handy ? 60 : (navigator.deviceMemory || 8) < 8 ? 120 : 280) * 1e6, box = new Map(), key = u => new URL(u, location.href).href;
+    const LIMIT = (thrifty ? 60 : handy ? 130 : (navigator.deviceMemory || 8) < 8 ? 120 : 280) * 1e6, box = new Map(), key = u => new URL(u, location.href).href;
     let todo = [], busy = 0;
     const next = () => {
       while (busy < 2 && todo.length) {
@@ -50,7 +50,8 @@
       first(of) { todo = todo.filter(x => x.of === of).concat(todo.filter(x => x.of !== of)); },
       /** 拿走一個檔（還在下載就接著等）；沒有就回傳 null */
       take(url, on) { const k = key(url), x = box.get(k); if (!x) return null; box.delete(k); x.on = on; if (on) on(x.p, x.bytes); return x.job; },
-      ready: url => !!(box.get(key(url)) || {}).done,
+      /** 下載到幾成，0～1；沒有在下載就是 0 */
+      part: url => { const x = box.get(key(url)); return !x ? 0 : x.done ? 1 : x.p * .99; },
       /** 只留這些項目的，其他停止下載並清掉 */
       only(...of) { todo = todo.filter(x => of.includes(x.of)); for (const [k, x] of box) if (!of.includes(x.of)) { box.delete(k); if (!x.done) x.stop.abort(); } }
     };
@@ -60,15 +61,18 @@
   const safeOf = V => { const b = bestOf(V); return V.versions.find(x => x.mb < b.mb && x.layers[0].type === b.layers[0].type) || null; };      // 同一種外觀、比較小的版本
   const need = (A, path, L) => L.map(l => ({ url: path + '/' + l.file, of: path, bytes: (A.files.find(f => f.path === l.file) || {}).bytes || 0 }));
 
-  /** 首頁：先把每個項目的標準版載好，再載高清版。場域排在車輛前面 */
+  /** 首頁：先載場域的高清版，再載車輛和遊戲選單，最後才是備用的標準版 */
   async function preload(my) {
     if (net.saveData) return;
     await new Promise(ok => setTimeout(ok, 400));        // 讓縮圖先出來
     const all = (await Promise.all(catalog.assets.map(a => json(a.path + '/asset.json').then(A => ({ A, path: a.path }), () => null)))).filter(Boolean).sort((a, b) => (a.A.type === 'vehicle') - (b.A.type === 'vehicle'));
     if (my !== route) return;
-    ahead.add(all.flatMap(({ A, path }) => need(A, path, (safeOf(A.preview) || bestOf(A.preview)).layers)));
+    const best = f => all.filter(f).flatMap(({ A, path }) => need(A, path, bestOf(A.preview).layers));
+    const safe = all.flatMap(({ A, path }) => { const x = safeOf(A.preview); return x ? need(A, path, x.layers) : []; });
+    if (thrifty) ahead.add(safe);
+    else ahead.add(best(x => x.A.type !== 'vehicle').concat(best(x => x.A.type === 'vehicle')));
     if (vault) ahead.add([{ url: 'farm/dist/launcher.js', of: 'play', bytes: 1e6 }, { url: 'farm/shared/style.css', of: 'play', bytes: 1e5 }]);
-    if (!thrifty && !handy) ahead.add(all.flatMap(({ A, path }) => need(A, path, bestOf(A.preview).layers)));
+    if (!handy) ahead.add(safe);
   }
 
   /** 圖片或影片封面：一般網頁直接給路徑，有密碼的網頁解密後再給 */
@@ -277,13 +281,13 @@
     /** 標準版出來後，這台裝置跑得動才換成高清版 */
     async function upgrade() {
       const slow = '這台裝置比較慢，先用標準版。左上角可以改選高清。';
-      if (thrifty) { weak = true; return tell('現在是行動網路或網路比較慢，先用標準版。左上角可以改選高清。', 6000); }
+      if (thrifty) { weak = true; return tell('手機開了省流量或網路很慢，先用標準版。左上角可以改選高清。', 6000); }
       if (failed) return tell('這台裝置開高清版時中斷過，先用標準版。左上角可以再選。', 7000);
-      if (navigator.deviceMemory < 4) { weak = true; return tell(slow, 7000); }
+      if (navigator.deviceMemory < 3) { weak = true; return tell(slow, 7000); }
       const no = turn;
       const ms = await v.pace();
       if (my !== route || no !== turn) return;
-      if (ms > 45) { weak = true; return tell(slow, 7000); }
+      if (ms > 90) { weak = true; return tell(slow, 7000); }
       if (await load(best.id, true)) await watch(slow);
     }
 
@@ -462,7 +466,7 @@
       };
       setMode(first);
       v.spin = auto;
-      const sharpest = need(A, entry.path, best.layers), instant = !!safe && !failed && !thrifty && sharpest.every(x => ahead.ready(x.url));      // 高清版已經預先載好，直接打開
+      const sharpest = need(A, entry.path, best.layers), instant = !!safe && !failed && !thrifty && sharpest.every(x => ahead.part(x.url) > .4);      // 高清版已經預先載好，或快好了：直接開高清
       load(instant ? best.id : first.id).then(async ok => {
         if (!ok || my !== route) return;
         if (safe && !instant && !failed && !thrifty) ahead.add(sharpest, true);
