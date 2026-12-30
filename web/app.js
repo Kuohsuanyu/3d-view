@@ -229,7 +229,7 @@
       paintBtn = toggle('換色', false, s => { paint.hidden = !s; stage.classList.toggle('painting', s); });
       up.append(paintBtn);
     }
-    if (V.game) farmInfo().then(F => { if (F && my === route) up.insertBefore(h('a', { class: 'btn', href: '#/play/race' }, '開去賽車'), paintBtn ? paintBtn.nextSibling : null); });
+    if (V.game) farmInfo().then(F => { if (F && my === route) up.insertBefore(h('a', { class: 'btn', href: '#/play/race', onclick: () => { try { localStorage.setItem('race-car', JSON.stringify(A.id)); } catch (e) { /* 不能存就用上次的車 */ } } }, '開去賽車'), paintBtn ? paintBtn.nextSibling : null); });
     if (stage.requestFullscreen) up.append(h('button', { class: 'btn r full', type: 'button', 'aria-label': '全螢幕', onclick: () => document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen() }, h('span', {}, '全螢幕')));
 
     /** 量按鈕和面板佔多少，主體移到剩下的空位；轉方向、換尺寸、開關面板時都會重算 */
