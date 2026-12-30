@@ -257,7 +257,9 @@
           if (at) last = at;
           list.value = at; press(btn, !!at);
           btn.disabled = list.disabled = true;
+          quiet = name;
           try { await run(at); now = at; } catch (e) { console.error(e); list.value = now; press(btn, !!now); tell(name + '沒有載完，請再按一次。', 6000); }
+          quiet = '';
           btn.disabled = list.disabled = false;
         };
         btn.classList.add('sim'); down.insertBefore(btn, down.querySelector('button:not(.out):not(.sim)'));        // 排在視角前面

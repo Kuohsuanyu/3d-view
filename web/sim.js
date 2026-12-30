@@ -106,3 +106,32 @@
   }
   root.IvwFlock = { create };
 })(typeof window !== 'undefined' ? window : globalThis);
+
+/* 模擬番茄：隨機挑「葉子旁邊」的位置長出一串一串的果。只算位置。
+   IvwTomato.create({ rows, seed, amount }) → { data, trusses }；data 每顆 6 個數字：x, y, z, 朝向, 大小, 種類（0 紅 1 轉色 2 青 3 果梗） */
+(function (root) {
+  'use strict';
+  const A = [-.03, 0, 0], B = [.055, 0, .02], C = [.055, 0, -.15], arc = t => [0, 1, 2].map(k => (1 - t) * (1 - t) * A[k] + 2 * t * (1 - t) * B[k] + t * t * C[k]);
+  function create(o) {
+    let s = (o.seed == null ? Math.random() * 4294967296 : o.seed) >>> 0 || 1;
+    const R = () => { s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }, r = (a, b) => a + (b - a) * R();
+    const Q = o.rows.anchors, all = [], used = [], out = [];
+    for (let i = 0; i < Q.length; i += 4) all.push([Q[i] / 1000, Q[i + 1] / 1000, Q[i + 2] / 1000, Q[i + 3]]);
+    for (let i = all.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [all[i], all[j]] = [all[j], all[i]]; }
+    const want = Math.round(all.length * .5 * (o.amount == null ? .5 : o.amount));
+    for (const a of all) {
+      if (used.length >= want) break;
+      if (used.some(u => u[3] === a[3] && Math.abs(u[1] - a[1]) < .5 && Math.abs(u[0] - a[0]) < .15 && Math.abs(u[2] - a[2]) < .22)) continue;
+      used.push(a);
+      const yaw = a[3] * Math.PI / 2 + r(-.7, .7), size = r(.9, 1.1), c = Math.cos(yaw), q = Math.sin(yaw), n = 5 + Math.floor(R() * 4), ripe = .95 - (a[2] - .7) * .75 + r(-.28, .28);
+      const put = (p, turn, k, kind) => out.push(a[0] + (c * p[0] - q * p[1]) * size, a[1] + (q * p[0] + c * p[1]) * size, a[2] + p[2] * size, turn, k, kind);
+      put([0, 0, 0], yaw, size, 3);
+      for (let k = 0; k < n; k++) {                    // 靠近莖的先熟
+        const p = arc(.30 + .70 * k / 7), side = k % 2 ? 1 : -1, D = r(.027, .033), m = ripe + (.5 - k / n) * .5 + r(-.06, .06);
+        put([p[0] + .005 + r(-.002, .002), p[1] + side * .0165, p[2] - .007 - D * .80], r(0, 6.28), D * size, m > .66 ? 0 : m > .50 ? 1 : 2);
+      }
+    }
+    return { data: Float32Array.from(out), trusses: used.length };
+  }
+  root.IvwTomato = { create };
+})(typeof window !== 'undefined' ? window : globalThis);
