@@ -8,11 +8,7 @@ const Viewer = (() => {
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
-  const SPLAT_VS = `#version 300 es
-precision highp float;precision highp int;precision highp usampler2D;
-uniform usampler2D T0,T1;uniform mat4 V;uniform vec2 F,S;uniform vec4 O,clipR;uniform float clipZ;
-uniform vec4 PC[32];uniform vec3 PQ[96];uniform vec2 PK[32];uniform vec3 G;in vec2 q;in uint i;out vec4 vc;out vec2 vp;
-float hs(vec3 a){a=fract(a*.1031);a+=dot(a,a.yzx+33.33);return fract((a.x+a.y)*a.z);}
+  const DYE = `float hs(vec3 a){a=fract(a*.1031);a+=dot(a,a.yzx+33.33);return fract((a.x+a.y)*a.z);}
 float ns(vec3 a){vec3 k=floor(a),f=fract(a);f=f*f*(3.-2.*f);vec2 e=vec2(0,1);
   return mix(mix(mix(hs(k),hs(k+e.yxx),f.x),mix(hs(k+e.xyx),hs(k+e.yyx),f.x),f.y),mix(mix(hs(k+e.xxy),hs(k+e.yxy),f.x),mix(hs(k+e.xyy),hs(k+e.yyy),f.x),f.y),f.z);}
 vec3 dye(int id,vec3 p){          // 這個零件在這一點的漆色。圖案跟著車身的立體位置走，管子和曲面都連得起來
@@ -27,7 +23,13 @@ vec3 dye(int id,vec3 p){          // 這個零件在這一點的漆色。圖案�
   if(m==3){vec3 g=(floor(p/.036)+.5)*.036;a=.7*ns(g*8.)+.3*ns(g*27.);b=.7*ns(g*9.+17.)+.3*ns(g*29.);d=.7*ns(g*10.+31.)+.3*ns(g*31.);}
   else{vec3 g=p*9.+.9*ns(p*21.);a=ns(g+3.);b=ns(g*1.15+17.);d=ns(g*1.4+31.);}
   vec3 o=A;if(a>.54)o=B;if(b>.6)o=C;if(d>.68)o=D;return o;
-}
+}`;
+
+  const SPLAT_VS = `#version 300 es
+precision highp float;precision highp int;precision highp usampler2D;
+uniform usampler2D T0,T1;uniform mat4 V;uniform vec2 F,S;uniform vec4 O,clipR;uniform float clipZ;
+uniform vec4 PC[32];uniform vec3 PQ[96];uniform vec2 PK[32];uniform vec3 G;in vec2 q;in uint i;out vec4 vc;out vec2 vp;
+${DYE}
 void main(){
   bool car=(i&0x80000000u)!=0u;uint k=i&0x7fffffffu;ivec2 a=ivec2(int(k&1023u)*2,int(k>>10));
   uvec4 A,B;if(car){A=texelFetch(T1,a,0);B=texelFetch(T1,a+ivec2(1,0),0);}else{A=texelFetch(T0,a,0);B=texelFetch(T0,a+ivec2(1,0),0);}
@@ -58,12 +60,34 @@ void main(){float A=dot(vp,vp);if(A>4.5)discard;float a=exp(-A)*vc.a;o=vec4(vc.r
 
   const MESH_VS = `#version 300 es
 precision highp float;uniform mat4 V;uniform vec2 F,S;uniform vec4 O;
-in vec3 p;in vec4 c;in vec2 t;out vec4 vc;out vec2 vt;out vec3 wp;${PROJ}
-void main(){float cs=cos(O.w),sn=sin(O.w);wp=vec3(cs*p.x-sn*p.y,sn*p.x+cs*p.y,p.z)+O.xyz;vc=c;vt=t;gl_Position=proj((V*vec4(wp,1.)).xyz);}`;
+in vec3 p;in vec4 c;in vec2 t;out vec4 vc;out vec2 vt;out vec3 wp,lp;${PROJ}
+void main(){float cs=cos(O.w),sn=sin(O.w);wp=vec3(cs*p.x-sn*p.y,sn*p.x+cs*p.y,p.z)+O.xyz;lp=p;vc=c;vt=t;gl_Position=proj((V*vec4(wp,1.)).xyz);}`;
   const MESH_FS = `#version 300 es
 precision highp float;uniform sampler2D X;uniform float mode,clipZ,alpha;uniform vec3 eye;
-in vec4 vc;in vec2 vt;in vec3 wp;out vec4 o;
+uniform vec4 PC[32];uniform vec3 PQ[96];uniform vec3 G,mat,lampC;uniform vec2 lamp;uniform int part,lampId;
+in vec4 vc;in vec2 vt;in vec3 wp,lp;out vec4 o;
+${DYE}
+vec3 room(vec3 r,float f){          // 反射到的攝影棚：下暗上亮，加兩片柔光燈
+  float h=mix(.16,.62,smoothstep(-.5-f,.5+f,r.z));
+  h+=.75*smoothstep(.30+f,.08,abs(r.z-.62))*smoothstep(-.35,.55,sin(atan(r.y,r.x)*2.+.7));
+  return vec3(h*.985,h,h*1.02);
+}
+void clean(vec3 n,vec3 v){          // 乾淨的模型：vc.a 是角落的明暗，mat＝金屬、粗糙、發光
+  bool on=part>=0&&PC[part].a>0.;vec3 b=on?dye(part,lp):vc.rgb;
+  float s=max(dot(n,v),0.);
+  if(mat.z>0.&&alpha<1.){o=vec4(b*pow(s,2.2)*alpha,0);return;}       // 光暈：只加亮，不遮東西
+  if(mat.z>0.){o=vec4(mix(b*.8,mix(b,vec3(1),.62*s*s*mat.z),mat.z),1);return;}
+  b*=b;vec3 r=reflect(-v,n);float q=dot(n,v),fr=pow(1.-max(q,0.),5.);
+  if(mat.x>.6)b*=.965+.07*ns(lp*vec3(60.,60.,900.));       // 拉絲的細紋
+  float l=.30+.42*max(dot(n,normalize(vec3(.45,-.35,.82))),0.)+.20*max(dot(n,normalize(vec3(-.5,.75,.25))),0.)+.20*max(q,0.);
+  vec3 e=room(r,mat.y);vec3 F0=mix(vec3(.04),b,mat.x);
+  vec3 c=b*l*(1.-.62*mat.x)+(F0+(1.-F0)*fr*(1.-mat.y)*.6)*e*mix(.55*(1.-mat.y),1.05,mat.x);
+  if(lamp.y>0.){vec3 L=lampId>=0&&PC[lampId].a>0.?dye(lampId,lp):lampC;float d=lp.z-lamp.x;c+=L*L*(b*.75+.05*mat.x)*exp(-abs(d)/lamp.y)*(d>0.?.62:.85);}      // 燈條照到旁邊的光
+  c=sqrt(clamp(c*mix(.25,1.,vc.a),0.,1.));
+  float a=alpha<1.?clamp(alpha+.5*fr+.10*smoothstep(.8,1.2,e.g),0.,.85):1.;o=vec4(c*a,a);
+}
 void main(){
+  if(mode>3.5){vec3 n=normalize(cross(dFdx(wp),dFdy(wp))),v=normalize(eye-wp);clean(dot(n,v)<0.?-n:n,v);return;}
   if(mode<1.5&&wp.z>clipZ)discard;
   if(mode>2.5){vec2 h=.5-abs(vt-.5);vec2 s=smoothstep(0.,.32,h);float a=.42*s.x*s.y;o=vec4(vec3(.08,.09,.11)*a,a);return;}
   vec3 n=normalize(cross(dFdx(wp),dFdy(wp)));vec3 v=normalize(eye-wp);if(dot(n,v)<0.)n=-n;
@@ -286,7 +310,7 @@ void main(){
         bufs.push(this.buf(gl.ELEMENT_ARRAY_BUFFER, r.idx));
       }
       gl.bindVertexArray(null);
-      return { mesh: { vao, bufs, texture, n: r.D.n, groups: r.D.groups } };
+      return { mesh: { vao, bufs, texture, n: r.D.n, groups: r.D.groups, lamp: r.D.lamp } };
     }
 
     freeMesh(m) {
@@ -522,7 +546,7 @@ void main(){
         return;
       }
       p.dist = clamp(p.dist, L.near, L.far);
-      p.el = clamp(p.el, -.25, 1.55);
+      p.el = clamp(p.el, L.low || -.25, 1.55);
       if (L.box) p.tg = p.tg.map((v, i) => clamp(v, L.box[i], L.box[i + 3]));
     }
 
@@ -720,8 +744,24 @@ void main(){
       gl.uniform1i(u.X, 0);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.white);
+      const zero = [0, 0, 0, 0];
+      const clean = m => m.groups && m.groups.some(g => g.mat);
+      const dyes = on => {           // 換色只作用在主體，不作用在放進場域的車
+        const pc = new Float32Array(128), pq = new Float32Array(288), X = this.dimBox || [-1, 0, 0, 1], len = X[3] - X[0];
+        if (on) for (const [id, c] of Object.entries(this.colors)) { pc.set([...c.set[0], c.mode], id * 4); c.set.slice(1).forEach((x, n) => pq.set(x, id * 9 + n * 3)); }
+        gl.uniform4fv(u.PC, pc);
+        gl.uniform3fv(u.PQ, pq);
+        gl.uniform3f(u.G, X[0], len, Math.max(1, len / 1.5));
+      };
       const pass = (meshes, pose, clear) => meshes.forEach(m => {
         gl.uniform4fv(u.O, pose);
+        if (clean(m)) {
+          const L = m.lamp;
+          dyes(meshes === this.main && this.recolor);
+          gl.uniform2f(u.lamp, L ? L.z : 0, L ? L.fall : 0);
+          gl.uniform1i(u.lampId, L ? L.part : -1);
+          gl.uniform3fv(u.lampC, L ? L.color : zero.slice(1));
+        }
         gl.bindVertexArray(m.vao);
         if (!m.groups) {
           if (clear) return;
@@ -733,11 +773,12 @@ void main(){
         gl.uniform1f(u.mode, 1);
         m.groups.forEach(g => {
           if (g.alpha < 1 !== clear) return;
+          gl.uniform1f(u.mode, g.mat ? 4 : 1);
+          if (g.mat) { gl.uniform3fv(u.mat, g.mat); gl.uniform1i(u.part, g.part); }
           gl.uniform1f(u.alpha, g.alpha);
           gl.drawElements(gl.TRIANGLES, g.count, gl.UNSIGNED_INT, g.start * 4);
         });
       });
-      const zero = [0, 0, 0, 0];
       pass(this.main, zero, false);
       const sb = this.car && this.main.length ? this.car.box : this.shadow;
       if (sb && e[2] > .02) {        // 腳下的影子
@@ -775,6 +816,7 @@ void main(){
       gl.bindTexture(gl.TEXTURE_2D, this.white);   // 0 號還綁著整數貼圖，不換掉會畫不出來
       gl.depthMask(false);
       pass(this.main, zero, true);
+      if (this.car) pass(this.car.meshes.filter(clean), this.car.pose, true);
       gl.depthMask(true);
       gl.bindVertexArray(null);
     }

@@ -207,7 +207,7 @@
         pick.value = ver.id;
         setMode(ver);
         if (ver === best) setTimeout(() => { if (my === route && current === best && no === turn) { failed = false; mark(false); } }, 6000);
-        const can = ver.layers.length === 1 && ver.layers[0].type === 'splat';
+        const can = ver.paint || ver.layers.length === 1 && ver.layers[0].type === 'splat';
         if (paintBtn) { paintBtn.hidden = !can; if (!can) { paint.hidden = true; stage.classList.remove('painting'); press(paintBtn, false); } }
         quiet = '';
         if (soft) tell(''); else say('');
@@ -244,7 +244,7 @@
       v.shadow = A.type === 'vehicle' && !(A.placement || {}).hang_m ? V.box : null;      // 吊著的車腳下沒有影子
       v.recolor = V.recolor;
       v.spinRange = V.spin_range || null;
-      v.limit = A.type === 'vehicle' ? { near: .25, far: 12, box: [-1.5, -1.5, -.2, 1.5, 1.5, 1.6].map((x, i) => x * Math.max(1, A.dimensions_m.length / 1.5)) }
+      v.limit = A.type === 'vehicle' ? { near: .25, far: 12, low: (A.placement || {}).hang_m ? -1.3 : 0, box: [-1.5, -1.5, -.2, 1.5, 1.5, 1.6].map((x, i) => x * Math.max(1, A.dimensions_m.length / 1.5)) }
         : { near: .4, far: 60, box: [V.box[0] - 3, V.box[1] - 3, -.5, V.box[3] + 3, V.box[4] + 3, V.box[5] + 2] };
       // 下方：視角與開關
       const views = V.views.map(w => { const b = h('button', { class: 'btn', type: 'button', onclick: () => { if (spin) press(spin, false); if (roof && w.roof !== undefined) setRoof(w.roof); v.go([w.az, w.el, w.dist, w.target]); } }, w.name); down.append(b); return { w, b }; });
@@ -353,7 +353,7 @@
     /** 選一台車放進場域開 */
     function carTools(cars) {
       const state = h('p', { class: 'state', role: 'status' }, '選一台車放進來，就能用方向鍵或搖桿開，也能直接拖著它走。');
-      const options = () => [h('option', { value: '' }, '沒有車'), cars.map(c => h('option', { value: c.path }, c.name.zh))];
+      const options = () => [h('option', { value: '' }, '沒有車'), ...cars.map(c => h('option', { value: c.path }, c.name.zh))];
       const quick = h('select', { 'aria-label': '選一台車放進來' }, h('option', { value: '' }, '放一台車…'), cars.map(c => h('option', { value: c.path }, c.name.zh)), h('option', { value: '-', hidden: true }, '移走車輛'));
       const sel = h('select', {}, options()), rot = h('input', { type: 'range', min: -180, max: 180, step: 5, value: 0 });
       const area = A.placement || {}, b = area.bounds;
