@@ -120,7 +120,8 @@ void main(){
       this.car = null;              // {pose:[x,y,z,yaw], box, meshes:[], splat:bool}
       this.clip = null;
       this.inside = null;           // [x0,y0,z0,x1,y1,z1]：有設定時人只能在這個範圍裡走
-      this.walk = null;             // {path:[[x,y,地面高]…], r}：除了 inside，還可以沿著這些點走到外面
+      this.walk = null;             // 除了 inside，還可以走到的戶外空地，用 setWalk 設定
+      this.at = null;               // 上一次站的位置
       this.gz = null;               // 腳下的地面高，走到高低不同的地方時跟著調整
       this.edge = { t: 50, b: 50 }; // 上下按鈕佔的高度，標示會避開
       this.pad = { t: 0, r: 0, b: 0 };   // 被按鈕和面板蓋住的邊，主體會移到剩下的空位置中
@@ -550,25 +551,53 @@ void main(){
       if (L.box) p.tg = p.tg.map((v, i) => clamp(v, L.box[i], L.box[i + 3]));
     }
 
+    /** 戶外可走的格子：walk 是 {lo:[x,y], cell, nx, ny, bits, step, ground, z0}，ground 每 step 格一個地面高（公分） */
+    setWalk(w) {
+      const raw = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+      this.walk = w ? { ...w, map: raw(w.bits), hgt: raw(w.ground), gy: Math.ceil(w.ny / w.step) } : null;
+      this.gz = this.at = null;
+    }
+
+    level(x, y) {                  // 地面高，四個點內插
+      const W = this.walk, k = W.cell * W.step, gx = Math.ceil(W.nx / W.step), a = clamp((x - W.lo[0]) / k - .5, 0, gx - 1.001), b = clamp((y - W.lo[1]) / k - .5, 0, W.gy - 1.001);
+      const i = Math.floor(a), j = Math.floor(b), u = a - i, v = b - j, h = (m, n) => W.hgt[m * W.gy + n] / 100 + W.z0;
+      return (h(i, j) * (1 - v) + h(i, j + 1) * v) * (1 - u) + (h(i + 1, j) * (1 - v) + h(i + 1, j + 1) * v) * u;
+    }
+
+    /** 離這個位置最近、可以站的地方：室內範圍或戶外的空格 */
+    nearest(x, y) {
+      const B = this.inside, W = this.walk, k = W.cell, qx = clamp(x, B[0], B[3]), qy = clamp(y, B[1], B[4]);
+      let best = [qx, qy], d = Math.hypot(x - qx, y - qy);
+      if (!d) return best;
+      const ci = Math.floor((x - W.lo[0]) / k), cj = Math.floor((y - W.lo[1]) / k);
+      for (const r of [0, 2, 8, 40, 400]) {
+        for (let i = Math.max(0, ci - r); i <= Math.min(W.nx - 1, ci + r); i++) {
+          for (let j = Math.max(0, cj - r); j <= Math.min(W.ny - 1, cj + r); j++) {
+            const n = i * W.ny + j;
+            if (!(W.map[n >> 3] >> (7 - (n & 7)) & 1)) continue;
+            const px = clamp(x, W.lo[0] + i * k, W.lo[0] + (i + 1) * k), py = clamp(y, W.lo[1] + j * k, W.lo[1] + (j + 1) * k), m = Math.hypot(x - px, y - py);
+            if (m < d) { d = m; best = [px, py]; }
+          }
+        }
+        if (d <= r * k) break;
+      }
+      return best;
+    }
+
     /** 眼睛的位置 → 可以站的最近位置 */
     stay(e) {
-      const B = this.inside, W = this.walk, q = e.map((v, i) => clamp(v, B[i], B[i + 3]));
-      if (!W) return q;
-      let g = 0;
-      if (q[0] !== e[0] || q[1] !== e[1]) {
-        let near = null, d = 1e9, sw = 0, sg = 0;
-        for (const p of W.path) {
-          const m = Math.hypot(e[0] - p[0], e[1] - p[1]), w = Math.exp(-m * m);
-          sw += w; sg += w * p[2];
-          if (m < d) { d = m; near = p; }
-        }
-        if (d - W.r < Math.hypot(e[0] - q[0], e[1] - q[1])) {
-          const k = d > W.r ? W.r / d : 1;
-          q[0] = near[0] + (e[0] - near[0]) * k;
-          q[1] = near[1] + (e[1] - near[1]) * k;
-          g = sw > 1e-6 ? sg / sw : near[2];
-        }
+      const B = this.inside, q = e.map((v, i) => clamp(v, B[i], B[i + 3]));
+      if (!this.walk) return q;
+      const a = this.at, far = a ? Math.hypot(e[0] - a[0], e[1] - a[1]) : 9;
+      let s = null;
+      if (this.anim || far > 1.5) s = this.nearest(e[0], e[1]);
+      else for (let n = Math.ceil(far / .08) || 1, i = 1; i <= n; i++) {       // 一小步一小步走，才不會跳過牆
+        const p = s || a;
+        s = this.nearest(p[0] + (e[0] - a[0]) / n, p[1] + (e[1] - a[1]) / n);
       }
+      this.at = s;
+      [q[0], q[1]] = s;
+      const out = Math.hypot(s[0] - clamp(s[0], B[0], B[3]), s[1] - clamp(s[1], B[1], B[4])), g = out ? this.level(s[0], s[1]) * Math.min(1, out / 1.2) : 0;
       const up = this.gz === null || this.anim ? 0 : g - this.gz;
       this.gz = g;
       q[2] = clamp(e[2] + up, g + B[2], g + B[5]);

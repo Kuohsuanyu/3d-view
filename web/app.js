@@ -123,6 +123,10 @@
     if (my !== route) return;
     document.title = A.name.zh + '｜3D 展示';
     const V = A.preview, layersOf = (a, ver) => ver.layers.map(l => ({ type: l.type, file: a.dir + l.file }));
+    const phone = matchMedia('(pointer: coarse)').matches, O = V.outdoor || null;      // outdoor：另外載入的外部環境
+    let out = false, picked = '';
+    const sharp = ver => O && ver.id === V.default && !phone ? O.hd : O && O.lite;
+    const shown = ver => out && !ver.outside ? layersOf(A, { layers: ver.layers.filter(l => l.file !== O.replace).concat(sharp(ver)) }) : layersOf(A, ver);
     A.dir = dir;
     const bar = h('b'), text = h('span', { role: 'status' }), msg = h('div', { class: 'msg' }, text, h('i', {}, bar));
     const say = (t, p) => { msg.hidden = !t; text.textContent = t || ''; bar.parentNode.hidden = p === undefined; bar.style.width = (p || 0) * 100 + '%'; };
@@ -163,7 +167,7 @@
     const leave = () => { if (my !== route || document.hidden) mark(false); if (my !== route) document.removeEventListener('visibilitychange', leave); };
     document.addEventListener('visibilitychange', leave);                            // 切到別的程式不算當掉
     addEventListener('pagehide', () => mark(false), { once: true });                 // 正常離開也不算
-    const pick = h('select', { 'aria-label': '顯示版本', onchange: () => { pick.blur(); load(pick.value); } }, V.versions.map(x => h('option', { value: x.id }, x.name + (x.mb ? '（' + x.mb + ' MB）' : ''))));
+    const pick = h('select', { 'aria-label': '顯示版本', onchange: () => { pick.blur(); picked = pick.value; load(picked); } }, V.versions.map(x => h('option', { value: x.id }, x.name + (x.mb ? '（' + x.mb + ' MB）' : ''))));
     up.append(h('a', { class: 'btn', href: '#/' }, '← 主畫面'), pick);
     const toggle = (t, on, f) => { const b = h('button', { class: 'btn', type: 'button', 'aria-pressed': String(on), onclick: () => { const s = b.getAttribute('aria-pressed') !== 'true'; press(b, s); f(s); } }, t); return b; };
     let paint = null, paintBtn = null;
@@ -195,14 +199,14 @@
 
     // 室內場域只掃到裡面，從外面看邊界會糊，所以人只能在裡面走，但看得到窗外的景色；乾淨的模型（outside）可以從外面看
     let setMode = () => {};
-    async function load(id, soft) {              // soft：在背景換，畫面照常可以操作
+    async function load(id, soft, what) {        // soft：在背景換，畫面照常可以操作；what：進度要寫的名稱
       const ver = V.versions.find(x => x.id === id) || first, no = ++turn;
-      quiet = soft ? ver.name.split('，').pop() + '版' : '';
+      quiet = what || (soft ? ver.name.split('，').pop() + '版' : '');
       tell('');
       if (!soft) { pick.value = ver.id; text.dataset.t = '載入' + ver.name; say(text.dataset.t + '…', 0); }
       mark(ver === best);
       try {
-        if (!await v.show(layersOf(A, ver))) return false;
+        if (!await v.show(shown(ver))) return false;
         current = ver;
         pick.value = ver.id;
         setMode(ver);
@@ -217,7 +221,7 @@
         if (my !== route || no !== turn) return false;
         quiet = '';
         mark(false);
-        if (soft) tell('高清版沒有載完，先用標準版。可以從左上角再選一次。', 7000); else say(ver.name + '載入失敗：' + e.message + ' 可以從左上角再選一次。');
+        if (what) tell(what + '沒有載完，請再按一次。', 7000); else if (soft) tell('高清版沒有載完，先用標準版。可以從左上角再選一次。', 7000); else say(ver.name + '載入失敗：' + e.message + ' 可以從左上角再選一次。');
         return false;
       }
     }
@@ -225,6 +229,7 @@
     /** 標準版出來後，這台裝置跑得動才換成高清版 */
     async function upgrade() {
       const slow = '這台裝置比較慢，先用標準版。左上角可以改選高清。';
+      if (phone && V.phone) { weak = true; return tell('手機先用標準版，載入比較快。左上角可以改選高清。', 5000); }
       if (failed) return tell('這台裝置開高清版時中斷過，先用標準版。左上角可以再選。', 7000);
       if (navigator.deviceMemory < 4) { weak = true; return tell(slow, 7000); }
       let no = turn;
@@ -247,13 +252,28 @@
       v.limit = A.type === 'vehicle' ? { near: .25, far: 12, low: (A.placement || {}).hang_m ? -1.3 : 0, box: [-1.5, -1.5, -.2, 1.5, 1.5, 1.6].map((x, i) => x * Math.max(1, A.dimensions_m.length / 1.5)) }
         : { near: .4, far: 60, box: [V.box[0] - 3, V.box[1] - 3, -.5, V.box[3] + 3, V.box[4] + 3, V.box[5] + 2] };
       // 下方：視角與開關
+      let outBtn = null;
+      if (O) {
+        const mb = L => Math.max(1, Math.round(L.reduce((a, l) => a + ((A.files.find(f => f.path === l.file) || {}).bytes || 0), 0) / 1e6));
+        outBtn = toggle('外部環境 +' + mb(phone ? O.lite : O.hd) + ' MB', false, async s => {
+          out = s;
+          outBtn.disabled = true;
+          const ok = await load(picked || (phone || weak || failed ? first.id : best.id), true, s ? '外部環境' : '內部');
+          outBtn.disabled = false;
+          if (!ok && out === s) { out = !s; press(outBtn, out); }
+          else if (ok && s && phone) tell('外部環境比較大，建議用電腦看。', 5000);
+        });
+        outBtn.classList.add('out');
+        down.append(outBtn);
+      }
       const views = V.views.map(w => { const b = h('button', { class: 'btn', type: 'button', onclick: () => { if (spin) press(spin, false); if (roof && w.roof !== undefined) setRoof(w.roof); v.go([w.az, w.el, w.dist, w.target]); } }, w.name); down.append(b); return { w, b }; });
       let roof = null;
       const setRoof = s => { press(roof, s); v.clip = v.inside || s ? null : V.clip_z; v.dirty = true; };
       if (V.clip_z) { roof = toggle(V.clip_xy ? '屋頂和外圍' : '屋頂', false, setRoof); down.append(roof); v.clip = V.clip_z; v.clipXY = V.clip_xy || null; }
       const dims = toggle('尺寸', false, s => { const d = A.dimensions_m; v.dims = s ? ['長 ' + cm(d.length), '寬 ' + cm(d.width), '高 ' + cm(d.height)] : null; v.dirty = true; });
       down.append(dims);
-      if (V.labels && V.labels.length) down.append(toggle('標示', false, s => { v.labels = s ? V.labels : null; if (s) v.stop(); v.dirty = true; }));
+      let tags = null;
+      if (V.labels && V.labels.length) down.append(tags = toggle('標示', false, s => { v.labels = s ? V.labels.filter(l => out || !l.out) : null; if (s) v.stop(); v.dirty = true; }));
       const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, auto = A.type === 'vehicle' && !calm;
       spin = toggle('自動旋轉', auto, s => { v.anim = null; v.spin = s; });
       down.append(spin);
@@ -262,12 +282,14 @@
       let mode = null;
       setMode = ver => {
         const on = !!V.inside && !ver.outside;
-        if (mode === on) return;
-        mode = on;
+        const wide = on && out, key = on + '|' + wide, was = mode;
+        if (mode === key) return;
+        mode = key;
+        if (outBtn) outBtn.hidden = !on;
         v.inside = on ? V.inside : null;
-        v.walk = on && V.walk || null;
-        v.gz = null;
-        views.forEach(x => { x.b.hidden = !!V.inside && !!x.w.inside !== on; });
+        v.setWalk(wide ? O.walk : null);
+        if (tags && v.labels) v.labels = V.labels.filter(l => out || !l.out);
+        views.forEach(x => { x.b.hidden = !!V.inside && !!x.w.inside !== on || !!x.w.out && !wide; });
         panel();
         if (on && hint.parentNode === null && !v.moved) stage.append(hint);
         hint.hidden = !on;
@@ -275,7 +297,9 @@
         dims.hidden = on;                       // 尺寸線畫在外框，站在裡面看不到
         if (on && v.dims) { v.dims = null; press(dims, false); }
         if (roof) { roof.hidden = on; setRoof(on); }
-        const s = views.find(x => !x.b.hidden).w;
+        const eye = v.cam().e, B = V.inside, stay = !wide && was === 'true|true' && eye[0] >= B[0] && eye[0] <= B[3] && eye[1] >= B[1] && eye[1] <= B[4];
+        if (stay) { v.keep(); return; }              // 關掉外部環境時人已經在裡面，就不換位置
+        const s = (wide && views.find(x => x.w.out) || views.find(x => !x.b.hidden)).w;
         v.go([s.az, s.el, s.dist, s.target], true);
         if (auto) v.spin = true;
       };
