@@ -386,7 +386,7 @@ o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
     setSlot(k, S) {
       const gl = this.gl, h = S ? S.reduce((a, s) => a + s.h, 0) : 0;
       if (h > gl.getParameter(gl.MAX_TEXTURE_SIZE)) throw new Error('這台裝置的顯示晶片放不下這個版本，請改用標準版。');
-      const next = S && { tex: this.splatTex(S, h), ref: S[0].D.ref, lum: S[0].D.lum };
+      const next = S && { tex: this.splatTex(S, h), ref: S[0].D.ref || S[0].D.lum, lum: S[0].D.lum };
       if (this.slots[k]) gl.deleteTexture(this.slots[k].tex);
       this.slots[k] = next;
       let row = 0;
