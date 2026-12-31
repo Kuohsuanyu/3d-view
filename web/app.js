@@ -435,6 +435,11 @@
       let tags = null;
       if (V.labels && V.labels.length) down.append(tags = toggle('標示', false, s => { v.labels = s ? V.labels.filter(l => out || !l.out) : null; if (s) v.stop(); v.dirty = true; }));
       const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, auto = A.type === 'vehicle' && !calm;
+      if (V.tour) {                              // 戶外環道：自動沿著路走一圈
+        const tour = toggle('自動走一圈', false, s => { if (s) { press(spin, false); v.setTour(V.tour); press(tour, true); } else v.setTour(null); });
+        v.o.onTour = () => press(tour, false);
+        down.insertBefore(tour, down.firstChild);
+      }
       spin = toggle('自動旋轉', auto, s => { v.anim = null; v.spin = s; });
       down.append(spin);
       if (V.lift) {                              // 可以升降的管線，像選車子一樣選高度
@@ -478,8 +483,9 @@
         mode = key;
         if (outBtn) outBtn.hidden = !on;
         v.inside = on ? V.inside : null;
-        v.setWalk(wide ? O.walk : null);
-        v.sky = wide;
+        v.setWalk(wide ? O.walk : on && V.walk || null);
+        v.sky = wide || on && !!V.sky;
+        v.reach = V.reach || 0;
         if (tags && v.labels) v.labels = V.labels.filter(l => out || !l.out);
         views.forEach(x => { x.b.hidden = !!V.inside && !!x.w.inside !== on || !!x.w.out && !wide; });
         panel();
@@ -624,7 +630,7 @@
         const Q = corners(v.car.box, v.car.pose), hit = (area.obstacles || []).find(o => overlap(Q, o.rect));
         const out = b && Q.some(q => q[0] < b[0] || q[0] > b[2] || q[1] < b[1] || q[1] > b[3]);
         const low = v.lift && (area.lines || []).find(l => v.car.box[5] > l.bottom - V.lift.lines[l.line].down * v.lift.to && overlap(Q, l.rect));
-        const bad = low ? '碰到' + low.name + (v.car.box[5] < low.bottom && v.lift.to ? '，把它收起來就能過' : '，車子太高') : hit ? '碰到' + hit.name : out ? '超出室內範圍' : area.occupancy && blocked(area.occupancy, v.car.box, v.car.pose) ? '碰到現場的東西' : '';
+        const bad = low ? '碰到' + low.name + (v.car.box[5] < low.bottom && v.lift.to ? '，把它收起來就能過' : '，車子太高') : hit ? '碰到' + hit.name : out ? '超出場域範圍' : area.occupancy && blocked(area.occupancy, v.car.box, v.car.pose) ? '碰到現場的東西' : '';
         v.carState = { hit: !!bad, text: (bad || '放得下') + '｜' + sizeText };
         const lanes = (area.lanes || []).filter(l => l.clear_m < wide).length, n = (area.lanes || []).length;
         const text = name + (bad ? '：' + bad + '。' : '：這個位置放得下。') + (n ? (lanes === n ? '車寬 ' + Math.round(wide * 100) + ' 公分，' + n + ' 條走道都比車窄，開不進去。' : '車寬 ' + Math.round(wide * 100) + ' 公分，' + n + ' 條走道有 ' + (n - lanes) + ' 條夠寬。') : '');

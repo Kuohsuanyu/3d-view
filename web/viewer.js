@@ -165,6 +165,8 @@ o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
       this.floorNo = 0;
       this.crowds = {};
       this.sim = null;              // 每隔一小段時間呼叫一次，讓模擬的東西動
+      this.reach = 0;               // 大場域：多少公尺外不畫，0＝全部都畫
+      this.tour = null;             // 自動沿著路走：{ path:[[x,y]…], at 走到第幾公尺, speed }
       this.sky = false;             // 戶外：掃描沒拍到的天空補成藍天
       this.lift = null;             // 可以升降的管線：{ lines: [{split, top, down}], at 目前放下的比例, to 目標 }
       this.pos = { az: .75, el: .42, dist: 3, tg: [0, 0, .3] };
@@ -276,7 +278,7 @@ o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
           const t = gl.createTexture();
           gl.bindTexture(gl.TEXTURE_2D, t);
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im);
-          const wrap = tiled ? gl.REPEAT : gl.CLAMP_TO_EDGE, X = tiled && gl.getExtension('EXT_texture_filter_anisotropic');
+          const wrap = tiled ? gl.REPEAT : gl.CLAMP_TO_EDGE, X = gl.getExtension('EXT_texture_filter_anisotropic');
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
           if (X) gl.texParameterf(gl.TEXTURE_2D, X.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(X.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));      // 斜著看遠處才不會糊
@@ -541,6 +543,7 @@ o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
 
     /** 平滑移到 [方位角, 仰角, 距離, [x,y,z]] */
     go(v, now) {
+      if (this.tour) this.stop();
       this.spin = false;
       this.setFollow(false);
       const p = this.pos, d = ((v[0] - p.az + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
@@ -579,7 +582,7 @@ o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
         this.follow = null;
         if (was && this.inside) {                    // 下車走路：回到眼睛的高度、往前看
           const p = this.pos, { e } = this.cam();
-          e[2] = clamp(1.6, this.inside[2], this.inside[5]);
+          e[2] = clamp(1.6, this.inside[2], this.inside[5]) + this.floorAt(e[0], e[1]);
           p.el = clamp(p.el, -.2, .2);
           p.dist = 3;
           const { z } = this.cam();
@@ -589,6 +592,9 @@ o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
       this.dirty = true;
       if (this.o.onFollow) this.o.onFollow(!!this.follow);
     }
+
+    /** 整片戶外場域腳下的地面高；其他場域都是 0 */
+    floorAt(x, y) { return this.walk && this.walk.all ? this.level(x, y) : 0; }
 
     nextView() { const all = this.views.map(v => v[0]); if (this.follow) this.setFollow(true, all[(all.indexOf(this.follow.name) + 1) % all.length]); }
 
@@ -602,7 +608,8 @@ o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
       this.anim = null;
       if (this.inside) {
         if (t) this.look(-t * 1.3 * dt, 0);
-        this.step(clamp(f + ws, -1, 1) * 1.8 * dt, ad * 1.8 * dt);
+        const go = (this.walk && this.walk.speed || 1.8) * (on('shift') ? 2 : 1) * dt;
+        this.step(clamp(f + ws, -1, 1) * go, ad * go);
         p.tg[2] += up * dt;
       } else {
         const s = Math.max(.6, p.dist * .5) * dt, c = Math.cos(p.az), n = Math.sin(p.az);
@@ -656,8 +663,10 @@ o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
       const p = this.car.pose, A = this.area;
       p[3] -= t * 1.1 * dt;                            // 每秒最多轉 63 度
       p[3] = Math.atan2(Math.sin(p[3]), Math.cos(p[3]));
-      p[0] += Math.cos(p[3]) * f * 1.2 * dt;           // 每秒最多 1.2 公尺
-      p[1] += Math.sin(p[3]) * f * 1.2 * dt;
+      const go = f * (this.walk && this.walk.all ? 5 : 1.2) * dt;      // 每秒最多 1.2 公尺；戶外大場域 5 公尺
+      p[0] += Math.cos(p[3]) * go;
+      p[1] += Math.sin(p[3]) * go;
+      if (this.walk && this.walk.all) { [p[0], p[1]] = this.nearest(p[0], p[1]); p[2] = this.level(p[0], p[1]) + (this.car.hang || 0); }
       if (A) { p[0] = clamp(p[0], A[0], A[2]); p[1] = clamp(p[1], A[1], A[3]); }
       this.touch();
       if (this.o.onCar) this.o.onCar();
@@ -677,7 +686,8 @@ o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
       const at = [c.pose[0], c.pose[1], c.pose[2] + c.box[5] * .6], e = [at[0] + Math.cos(a) * near, at[1] + Math.sin(a) * near, at[2] + Math.sin(F.el) * F.dist];
       if (B) {
         const q = [clamp(e[0], B[0], B[3]), clamp(e[1], B[1], B[4])];
-        e[2] = clamp(e[2] + Math.hypot(e[0] - q[0], e[1] - q[1]) * .5, B[2], B[5]);
+        const g = this.floorAt(q[0], q[1]);
+        e[2] = clamp(e[2] + Math.hypot(e[0] - q[0], e[1] - q[1]) * .5, g + B[2], g + B[5]);
         e[0] = q[0];
         e[1] = q[1];
       }
@@ -750,10 +760,11 @@ o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
       if (L.box) p.tg = p.tg.map((v, i) => clamp(v, L.box[i], L.box[i + 3]));
     }
 
-    /** 戶外可走的格子：walk 是 {lo:[x,y], cell, nx, ny, bits, step, ground, z0}，ground 每 step 格一個地面高（公分） */
+    /** 戶外可走的格子：walk 是 {lo:[x,y], cell, nx, ny, bits, step, ground, z0}，ground 每 step 格一個地面高（公分）。
+        all：整個場域都照這張圖走，不是只有室內的外圍；deep：高低差超過 2.5 公尺，高度用兩個位元組存；speed：走路每秒幾公尺 */
     setWalk(w) {
       const raw = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
-      this.walk = w ? { ...w, map: raw(w.bits), hgt: raw(w.ground), gy: Math.ceil(w.ny / w.step) } : null;
+      this.walk = w ? { ...w, map: raw(w.bits), hgt: w.deep ? new Uint16Array(raw(w.ground).buffer) : raw(w.ground), gy: Math.ceil(w.ny / w.step) } : null;
       this.gz = this.at = null;
     }
 
@@ -767,7 +778,7 @@ o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
     nearest(x, y) {
       const B = this.inside, W = this.walk, k = W.cell, qx = clamp(x, B[0], B[3]), qy = clamp(y, B[1], B[4]);
       let best = [qx, qy], d = Math.hypot(x - qx, y - qy);
-      if (!d) return best;
+      if (W.all) d = 1e9; else if (!d) return best;
       const ci = Math.floor((x - W.lo[0]) / k), cj = Math.floor((y - W.lo[1]) / k);
       for (const r of [0, 2, 8, 40, 400]) {
         for (let i = Math.max(0, ci - r); i <= Math.min(W.nx - 1, ci + r); i++) {
@@ -796,14 +807,34 @@ o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
       }
       this.at = s;
       [q[0], q[1]] = s;
-      const out = Math.hypot(s[0] - clamp(s[0], B[0], B[3]), s[1] - clamp(s[1], B[1], B[4])), g = out ? this.level(s[0], s[1]) * Math.min(1, out / 1.2) : 0;
+      const out = Math.hypot(s[0] - clamp(s[0], B[0], B[3]), s[1] - clamp(s[1], B[1], B[4])), g = this.walk.all ? this.level(s[0], s[1]) : out ? this.level(s[0], s[1]) * Math.min(1, out / 1.2) : 0;
       const up = this.gz === null || this.anim ? 0 : g - this.gz;
       this.gz = g;
       q[2] = clamp(e[2] + up, g + B[2], g + B[5]);
       return q;
     }
 
-    stop() { if (this.spin) { this.spin = false; if (this.o.onSpin) this.o.onSpin(false); } this.anim = null; }
+    /** 自動沿著路線走一圈，從離目前最近的地方開始；null＝停 */
+    setTour(path, speed = 3.2) {
+      if (!path) { this.tour = null; return; }
+      const { e } = this.cam(), P = path, d = P.map(p => Math.hypot(p[0] - e[0], p[1] - e[1])), len = P.map((p, i) => { const q = P[(i + 1) % P.length]; return Math.hypot(q[0] - p[0], q[1] - p[1]); });
+      this.stop(); this.setFollow(false); this.tour = { P, len, i: d.indexOf(Math.min(...d)), k: 0, speed, h: 1.7 };
+    }
+
+    ride(dt) {
+      const T = this.tour, p = this.pos, n = T.P.length, on = (i, k) => { const a = T.P[i % n], b = T.P[(i + 1) % n]; return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k]; };
+      let s = T.speed * dt;
+      while (s > (1 - T.k) * T.len[T.i]) { s -= (1 - T.k) * T.len[T.i]; T.k = 0; T.i = (T.i + 1) % n; }
+      T.k += s / (T.len[T.i] || 1);
+      let j = T.i, r = 9 + T.k * T.len[T.i];
+      while (r > T.len[j]) { r -= T.len[j]; j = (j + 1) % n; }
+      const a = on(T.i, T.k), b = on(j, r / T.len[j]), z = this.level(a[0], a[1]) + T.h, w = this.level(b[0], b[1]) + T.h, az = Math.atan2(a[1] - b[1], a[0] - b[0]), m = 1 - Math.exp(-dt * 2.2), first = !T.on;
+      const turn = Math.atan2(Math.sin(az - p.az), Math.cos(az - p.az)), el = Math.atan2(z - w, Math.hypot(a[0] - b[0], a[1] - b[1]));
+      p.az += turn * (first ? 1 : m); p.el += (clamp(el, -.25, .25) - p.el) * (first ? 1 : m); p.dist = 3; T.on = true;
+      const { z: q } = this.cam(); p.tg = [a[0] + q[0] * 3, a[1] + q[1] * 3, z + q[2] * 3]; this.at = null; this.gz = this.level(a[0], a[1]); this.dirty = true;
+    }
+
+    stop() { if (this.tour) { this.tour = null; if (this.o.onTour) this.o.onTour(false); } if (this.spin) { this.spin = false; if (this.o.onSpin) this.o.onSpin(false); } this.anim = null; }
 
     controls() {
       const c = this.cv, pt = new Map();
@@ -848,7 +879,7 @@ o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
         this.keep();
       }, { passive: false });
       // 鍵盤：不必先點畫面，按住就會動
-      const MOVE = ['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'w', 'a', 's', 'd', 'q', 'e'];
+      const MOVE = ['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'w', 'a', 's', 'd', 'q', 'e', 'shift'];
       this.keyDown = e => {
         const k = e.key.toLowerCase(), zoom = { '+': .9, '=': .9, '-': 1.11 }[k];
         if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA|VIDEO)$/.test(e.target.tagName)) return;
@@ -883,7 +914,8 @@ o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
         this.dirty = true;
         if (this.inside && (!this.walk || k === 1)) this.keep();      // 切換視角會穿過牆，到了再檢查
         if (k === 1) this.anim = null;
-      } else if (this.spin && this.inside) {
+      } else if (this.tour) this.ride(dt);
+      else if (this.spin && this.inside) {
         this.look(.1 * dt, 0);
       } else if (this.spin) {
         const R = this.spinRange;
@@ -942,7 +974,7 @@ o=vec4(t*vc.rgb*1.5*l*mix(.4,1.,vc.a),1);}`;
       if (L && far(L.z, z) < .01 && far(L.e, e) < .02 + .01 * this.pos.dist) return;
       this.last = { e, z };
       this.busy = true;
-      this.worker.postMessage({ cmd: 'sort', d: z, e, pose: this.car && this.car.pose, use: [true, !!this.car], g: this.gen, lift: this.liftRows() });
+      this.worker.postMessage({ cmd: 'sort', reach: this.reach ? this.reach + 3 * Math.max(0, e[2] - this.floorAt(e[0], e[1])) : 0, d: z, e, pose: this.car && this.car.pose, use: [true, !!this.car], g: this.gen, lift: this.liftRows() });
     }
 
     /** 每條管線的 [分界高, 吊點高, 目前放下幾公尺] */
