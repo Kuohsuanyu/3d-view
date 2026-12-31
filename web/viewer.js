@@ -41,11 +41,12 @@ void main(){
     if(p.z<l.x)p.z-=l.z;else{float k=1.+l.z/(l.y-l.x);p.z=l.y-(l.y-p.z)*k;C[2]*=k;C[0].z*=k;C[1].z*=k;C[2].z*=k;}}
   if(car){float cs=cos(O.w),sn=sin(O.w);mat3 Q=mat3(cs,sn,0,-sn,cs,0,0,0,1);p=Q*p+O.xyz;R=R*Q;}
   vec4 c=V*vec4(p,1.);float z=c.z;if(z<.08)return;
-  mat3 J=mat3(F.x/z,0,0,0,F.y/z,0,-F.x*c.x/(z*z),-F.y*c.y/(z*z),0);mat3 M=J*R;mat3 K=M*C*transpose(M);
+  vec3 vz3=vec3(R[0][2],R[1][2],R[2][2]);float nf=car?1.:smoothstep(1.,2.5,z/sqrt(max(dot(vz3,C*vz3),1e-8)));if(nf<=0.)return;   // 緊貼鏡頭的長條點會被拉成光條，淡掉
+  vec2 tn=clamp(c.xy/z,-.65*S/F,.65*S/F);mat3 J=mat3(F.x/z,0,0,0,F.y/z,0,-F.x*tn.x/z,-F.y*tn.y/z,0);mat3 M=J*R;mat3 K=M*C*transpose(M);
   float a1=K[0][0]+.05,b=K[0][1],d=K[1][1]+.05,m=.5*(a1+d),r=length(vec2(.5*(a1-d),b)),l1=m+r,l2=max(m-r,.05);
   vec2 e=abs(b)<1e-6?(a1>=d?vec2(1,0):vec2(0,1)):normalize(vec2(b,l1-a1));
   vec2 x=min(sqrt(2.*l1),1024.)*e,y=min(sqrt(2.*l2),1024.)*vec2(e.y,-e.x);
-  vc=vec4(A.w&255u,(A.w>>8)&255u,(A.w>>16)&255u,A.w>>24)/255.;
+  vc=vec4(A.w&255u,(A.w>>8)&255u,(A.w>>16)&255u,A.w>>24)/255.;vc.a*=nf;
   if(!car&&PC[id].a>0.){vec3 U=dye(id,p);          // 換色：保留原本的明暗，只換油漆的部分
     vec3 g=vc.rgb;float mx=max(g.r,max(g.g,g.b)),mn=min(g.r,min(g.g,g.b)),h;vec3 n;
     if(PK[id].x<.5||PK[id].x>2.5){float L=(g.r+g.g+g.b)/3.;h=smoothstep(.02,.10,vc.a);n=U*min(pow(L/PK[id].y,.8),1.+.7*(1.-max(U.r,max(U.g,U.b))));}   // 整個零件上色，只留明暗；邊緣很淡的點不染，才不會暈開
