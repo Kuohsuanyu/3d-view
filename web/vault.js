@@ -7,7 +7,8 @@
   const hex = u => [...u].map(b => b.toString(16).padStart(2, '0')).join('');
   const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const el = (tag, attrs, ...kids) => { const e = document.createElement(tag); Object.entries(attrs || {}).forEach(([k, v]) => e.setAttribute(k, v)); e.append(...kids); return e; };
-  const Q = '?v=ac5c25b6';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
+  const Q = '?v=ebecaf99';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
+  const HOME = new URL(document.documentElement.dataset.home || '.', location.href);      // 程式和金鑰放在哪個網站。其他網站只有入口頁和加密檔
   class WrongKey extends Error {}
 
   /** 下載一個檔。20 秒沒有任何資料就重來，最多三次；邊收邊放進同一塊記憶體 */
@@ -57,12 +58,13 @@
     const [e, m, n] = await Promise.all([sub('encrypt'), sub('mac'), sub('name')]);
     const aes = await S.importKey('raw', e, 'AES-CBC', false, ['decrypt']);
     const mac = await S.importKey('raw', m, HMAC, false, ['verify']), nam = await S.importKey('raw', n, HMAC, false, ['sign']);
-    const base = new URL('.', location.href), pictures = new Map();
+    const base = new URL('.', location.href), pictures = new Map(), spot = [];      // spot：[路徑開頭, 放在哪個網站]，長的排前面
     const rel = u => decodeURIComponent(new URL(u, location.href).pathname.slice(base.pathname.length));
 
     async function read(url, onProgress, quit) {
       const path = rel(url), id = hex(new Uint8Array(await S.sign('HMAC', nam, enc.encode(path))).subarray(0, 16));
-      const u = await pull('d/' + id + '.bin', onProgress, quit);
+      const at = spot.find(s => path.startsWith(s[0]));
+      const u = await pull(new URL((at ? '../' + at[1] + '/' : '') + 'd/' + id + '.bin', HOME).href, onProgress, quit);
       if (u.length < 64) throw new Error('下載中斷，請再試一次');
       const body = u.subarray(0, u.length - 32), digest = new Uint8Array(await S.digest('SHA-256', body)), name = enc.encode(path);
       const seal = new Uint8Array(32 + name.length);
@@ -74,6 +76,9 @@
     const kind = p => ({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', mp4: 'video/mp4' })[p.split('.').pop().toLowerCase()] || 'application/octet-stream';
     const url = async (p, onProgress) => URL.createObjectURL(new Blob([await read(p, onProgress)], { type: kind(rel(p)) }));
     return {
+      sites: [],                                               // 全部網站的清單，最上面的連結用
+      /** 檔案分放在好幾個網站，where.json 寫哪個檔在哪裡 */
+      place(w) { this.sites = w.sites; spot.push(...Object.entries(w.put).sort((a, b) => b[0].length - a[0].length)); },
       json: async p => JSON.parse(new TextDecoder().decode(await read(p))),
       data: read,                                              // 解密後的內容（ArrayBuffer）
       url,                                                     // 用完要自己 revokeObjectURL
@@ -81,10 +86,10 @@
     };
   }
 
-  const script = src => new Promise((ok, no) => { const s = el('script', { src }); s.onload = ok; s.onerror = () => no(new Error('網頁沒有載入完整，請重新整理')); document.body.append(s); });
+  const script = src => new Promise((ok, no) => { const s = el('script', { src: new URL(src, HOME).href }); s.onload = ok; s.onerror = () => no(new Error('網頁沒有載入完整，請重新整理')); document.body.append(s); });
 
   async function start(vault) {
-    await vault.json('catalog.json');                          // 密碼不對時，這裡就會失敗
+    vault.place(await vault.json('where.json'));               // 密碼不對時，這裡就會失敗
     window.IvwVault = vault;
     await script('web/viewer.js' + Q);
     await script('web/sim.js' + Q);
@@ -142,7 +147,7 @@
   (async () => {
     if (!S) return stop('這個網址不能解密', '請用 https 開頭的網址，或換新版的瀏覽器。');
     try {
-      const r = await fetch('key.json', { cache: 'no-cache' });
+      const r = await fetch(new URL('key.json', HOME).href, { cache: 'no-cache' });
       if (!r.ok) throw new Error('讀不到設定檔（' + r.status + '）');
       const info = await r.json(), store = 'vault-' + info.salt;                 // 遊戲入口頁和展示頁共用，不用輸入兩次
       let kept = null;

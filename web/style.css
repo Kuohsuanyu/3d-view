@@ -11,6 +11,13 @@ button,input,select{font:inherit;color:inherit}
 .top{background:var(--card);border-bottom:1px solid var(--line)}
 .brand{display:inline-flex;align-items:center;gap:10px;padding:12px 24px;text-decoration:none;font-size:17px}
 .brand span{color:var(--sub);font-size:14px}
+.top{display:flex;align-items:center;flex-wrap:wrap}
+.sites{display:flex;gap:4px;margin-left:auto;padding:0 16px;overflow-x:auto;scrollbar-width:none}
+.sites::-webkit-scrollbar{display:none}
+.sites a{flex:none;display:flex;align-items:center;min-height:50px;padding:0 13px;text-decoration:none;font-size:15px;color:var(--sub);border-bottom:3px solid transparent}
+.sites a:hover{color:var(--ink)}
+.sites a[aria-current]{color:var(--ink);font-weight:700;border-color:var(--red)}
+@media(max-width:640px){.sites{width:100%;margin:0;padding:0 8px;border-top:1px solid var(--line)}.sites a{min-height:46px;padding:0 9px}}
 .wait{padding:60px 24px;color:var(--sub)}
 .stop{max-width:640px;margin:48px auto;padding:24px;background:var(--card);border:1px solid var(--line);border-radius:10px}
 .stop h1{font-size:21px;margin-bottom:8px}

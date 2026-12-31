@@ -5,6 +5,9 @@
   const TYPES = { field: ['場域', 'Fields', 'fields'], vehicle: ['車輛', 'Vehicles', 'vehicles'] };
   const SWATCH = ['#c8102e', '#f2b807', '#e8641b', '#1f6f3a', '#1557a8', '#e9e6da', '#8a9199', '#24282c'];
   const vault = window.IvwVault || null;      // 有密碼的展示網頁才有，負責解密
+  // 展示網頁分成好幾個網站（場域、車輛、遊戲…），程式是同一份，差在 <html data-site> 寫的是哪一個
+  const SITES = vault ? vault.sites : [], here = document.documentElement.dataset.site || '', site = SITES.find(s => s.repo === here) || null, ONLY = site && TYPES[site.kind] ? site.kind : '';
+  const siteUrl = s => new URL('../' + s.repo + '/', location.href).href;
   let catalog = null, viewer = null, route = 0, settle = null;      // settle：離開目前頁面前要做的事
 
   /** 建立元素；文字一律當純文字處理 */
@@ -65,13 +68,13 @@
   async function preload(my) {
     if (net.saveData) return;
     await new Promise(ok => setTimeout(ok, 400));        // 讓縮圖先出來
-    const all = (await Promise.all(catalog.assets.map(a => json(a.path + '/asset.json').then(A => ({ A, path: a.path }), () => null)))).filter(Boolean).sort((a, b) => (a.A.type === 'vehicle') - (b.A.type === 'vehicle'));
+    const all = (await Promise.all(catalog.assets.filter(a => !ONLY || a.type === ONLY).map(a => json(a.path + '/asset.json').then(A => ({ A, path: a.path }), () => null)))).filter(Boolean).sort((a, b) => (a.A.type === 'vehicle') - (b.A.type === 'vehicle'));
     if (my !== route) return;
     const best = f => all.filter(f).flatMap(({ A, path }) => need(A, path, bestOf(A.preview).layers));
     const safe = all.flatMap(({ A, path }) => { const x = safeOf(A.preview); return x ? need(A, path, x.layers) : []; });
     if (thrifty) ahead.add(safe);
     else ahead.add(best(x => x.A.type !== 'vehicle').concat(best(x => x.A.type === 'vehicle')));
-    if (vault) ahead.add([{ url: 'farm/dist/launcher.js', of: 'play', bytes: 1e6 }, { url: 'farm/shared/style.css', of: 'play', bytes: 1e5 }]);
+    if (vault && !ONLY) ahead.add([{ url: 'farm/dist/launcher.js', of: 'play', bytes: 1e6 }, { url: 'farm/shared/style.css', of: 'play', bytes: 1e5 }]);
     if (!handy) ahead.add(safe);
   }
 
@@ -88,8 +91,8 @@
 
   // ---------- 首頁 ----------
   function home() {
-    document.title = '3D 展示';
-    let type = 'all', word = '';
+    document.title = site ? site.title : '3D 展示';
+    let type = ONLY || 'all', word = '';
     const list = h('div');
     const card = a => h('a', { class: 'card', href: '#/' + a.path, onpointerenter: () => ahead.first(a.path), onpointerdown: () => ahead.first(a.path) }, picture(h('img', { alt: a.name.zh + '縮圖', loading: 'lazy', width: 960, height: 600 }), 'src', a.path + '/' + a.thumb),
       h('div', {}, h('h3', {}, a.name.zh), h('p', { class: 'en' }, a.name.en),
@@ -102,12 +105,19 @@
       }));
       if (!hit.length) list.replaceChildren(h('p', { class: 'wait' }, '沒有符合的項目。'));
     };
-    const tabs = [['all', '全部'], ['field', '場域'], ['vehicle', '車輛']].map(([k, t]) => h('button', { class: 'btn', type: 'button', 'aria-pressed': String(k === 'all'), onclick: e => { type = k; tabs.forEach(b => press(b, b === e.currentTarget)); draw(); } }, t));
+    const tabs = SITES.length ? [] : [['all', '全部'], ['field', '場域'], ['vehicle', '車輛']].map(([k, t]) => h('button', { class: 'btn', type: 'button', 'aria-pressed': String(k === 'all'), onclick: e => { type = k; tabs.forEach(b => press(b, b === e.currentTarget)); draw(); } }, t));
     app.replaceChildren(h('div', { class: 'home' }, h('div', { class: 'filter' }, tabs, h('input', { type: 'search', placeholder: '搜尋名稱', 'aria-label': '搜尋名稱', oninput: e => { word = e.target.value.trim().toLowerCase(); draw(); } })), list));
     draw();
     const bar = app.querySelector('.filter');
     bar.insertBefore(h('button', { class: 'btn intro', type: 'button', onclick: films }, '看介紹'), bar.lastChild);
     farmInfo().then(F => { if (F && bar.isConnected) bar.insertBefore(h('a', { class: 'btn main', href: '#/play' }, '玩遊戲'), bar.lastChild); });
+  }
+
+  /** 最上面的連結：每個網站都有同一排，互相連來連去 */
+  function links() {
+    const top = document.querySelector('.top');
+    if (!top || !SITES.length || top.querySelector('nav')) return;
+    top.append(h('nav', { class: 'sites', 'aria-label': '網站' }, SITES.filter(s => s.name).map(s => h('a', { href: siteUrl(s), 'aria-current': s.repo === here ? 'page' : null }, s.name))));
   }
 
   // ---------- 介紹影片：按了才下載，看過的留在記憶體，同一次瀏覽不用再抓 ----------
@@ -156,6 +166,7 @@
   let farm = null;
   const farmInfo = () => farm || (farm = vault ? vault.json('farm/data/fields.json').catch(() => null) : Promise.resolve(null));
   async function playFarm(my, first) {
+    const only = site && site.game || '', to2 = kind => { location.href = siteUrl(SITES.find(s => s.kind === kind)); };      // only：這個網站只有一個遊戲
     const F = await farmInfo();
     if (my !== route) return;
     if (!F) return stopPage('這裡沒有放遊戲', '請回主畫面。');
@@ -165,7 +176,7 @@
     link.disabled = true;                          // 兩邊的樣式同名，只留遊戲的
     document.head.append(style);
     document.body.replaceChildren(root);
-    document.title = '玩遊戲';
+    document.title = only ? site.title : '玩遊戲';
     document.querySelector('meta[name=viewport]').content = 'width=device-width,initial-scale=1,viewport-fit=cover';
     const u = URL.createObjectURL(new Blob([js], { type: 'text/javascript' }));
     await new Promise((ok, no) => { const s = h('script', { src: u }); s.onload = ok; s.onerror = () => no(new Error('遊戲沒有載入完整')); document.head.append(s); });
@@ -173,8 +184,8 @@
     const to = p => { location.hash = p; location.reload(); };
     addEventListener('hashchange', () => location.reload());          // 按瀏覽器的上一頁也回得去
     window.FarmGames.start(root, {
-      data: vault.data, first: first || '', mine: first === 'race',                          // 從車輛頁進去就開自己配色的車
-      exit: () => to('#/'), menu: () => to('#/play'),
+      data: vault.data, first: first || '', only, mine: first === 'race',                    // 從車輛頁進去就開自己配色的車
+      exit: () => site && site.kind === 'play' ? to2('home') : to('#/'), menu: () => to('#/play'), more: only ? () => to2('play') : null,
       map: p => { const m = /^data\/fields\/([^/]+)\/(.+)$/.exec(p), f = m && F.fields.find(x => x.id === m[1] && x.library); return f ? f.library + '/' + m[2] : 'farm/' + p; }    // 掃描的場域和資料庫共用
     });
   }
@@ -820,11 +831,13 @@
     window.IVW = null;
     newer();
     try {
+      links();
+      if (!p && site && site.kind === 'play') return location.replace('#/play');
       if (!catalog) catalog = await json('catalog.json');
       if (my !== route) return;
       if (!p) { ahead.only(...catalog.assets.map(a => a.path), 'play'); home(); return preload(my); }
       ahead.only(p.split('/')[0] === 'play' ? 'play' : p, ...catalog.assets.filter(a => a.type === 'vehicle').map(a => a.path));      // 車子的檔小，留著給場域放車用
-      if (p === 'play' || p === 'play/race' || p === 'farm') { app.replaceChildren(h('p', { class: 'wait' }, '載入遊戲中…')); return await playFarm(my, p.split('/')[1]); }
+      if (p === 'farm' || /^play(\/\w+)?$/.test(p)) { app.replaceChildren(h('p', { class: 'wait' }, '載入遊戲中…')); return await playFarm(my, p.split('/')[1]); }
       const e = catalog.assets.find(a => a.path === p);
       if (!e) return stopPage('找不到這個項目', '可能已經改名或移除。', h('a', { href: '#/' }, '回到全部'));
       app.replaceChildren(h('p', { class: 'wait' }, '載入中…'));
