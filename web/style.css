@@ -47,6 +47,17 @@ button,input,select{font:inherit;color:inherit}
 .card dt{color:var(--sub)}
 .card dd{margin:0}
 
+@media(max-width:480px){.filter .intro,.filter .main{flex:1 1 42%;min-height:44px;font-size:16px}}
+
+/* 介紹影片 */
+.film{width:min(1120px,calc(100vw - 32px),calc((100vh - 130px)*16/9));max-width:none;max-height:none;padding:0;border:0;border-radius:12px;background:var(--card);color:var(--ink);overflow:hidden}
+.film::backdrop{background:rgba(15,18,21,.72)}
+.film header{display:flex;flex-wrap:wrap;gap:8px;padding:10px 12px}
+.film header small{font-weight:400;opacity:.75}
+.film header .r{margin-left:auto}
+.reel{position:relative;aspect-ratio:16/9;background:#0d1114}
+.reel video{display:block;width:100%;height:100%}
+
 /* 資產頁 */
 .asset{display:grid;grid-template-columns:minmax(0,1fr) 390px;height:calc(100vh - 52px);height:calc(100dvh - 52px)}
 .stage{position:relative;overflow:hidden;background:radial-gradient(ellipse at 50% 38%,#f7f8f9 0,#dfe3e7 62%,#c6ccd2 100%)}

@@ -106,7 +106,38 @@
     app.replaceChildren(h('div', { class: 'home' }, h('div', { class: 'filter' }, tabs, h('input', { type: 'search', placeholder: '搜尋名稱', 'aria-label': '搜尋名稱', oninput: e => { word = e.target.value.trim().toLowerCase(); draw(); } })), list));
     draw();
     const bar = app.querySelector('.filter');
+    bar.insertBefore(h('button', { class: 'btn intro', type: 'button', onclick: films }, '看介紹'), bar.lastChild);
     farmInfo().then(F => { if (F && bar.isConnected) bar.insertBefore(h('a', { class: 'btn main', href: '#/play' }, '玩遊戲'), bar.lastChild); });
+  }
+
+  // ---------- 介紹影片：按了才下載，看過的留在記憶體，同一次瀏覽不用再抓 ----------
+  const FILMS = [['3D 展示', 'media/intro', '57 秒'], ['遊戲預告', 'farm/assets/trailer', '47 秒']], reels = new Map();
+  async function films() {
+    const F = await farmInfo(), L = F ? FILMS : FILMS.slice(0, 1), old = document.activeElement;
+    const v = h('video', { controls: true, playsinline: true }), say = h('p', { role: 'status' }), bar = h('b'), wait = h('div', { class: 'msg' }, say, h('i', {}, bar)), box = h('dialog', { class: 'film', 'aria-label': '介紹影片' });
+    const show = async i => {
+      const [name, p] = L[i], mine = box.now = {};
+      tabs.forEach((b, k) => press(b, k === i));
+      v.pause(); v.removeAttribute('src'); v.load(); v.controls = false; v.setAttribute('aria-label', name);
+      picture(v, 'poster', p + '.jpg');
+      say.textContent = '載入中…'; bar.style.width = 0; wait.hidden = false;
+      try {
+        if (vault && !reels.has(p)) { const job = vault.url(p + '.mp4', q => { job.p = q; if (job.on) job.on(q); }); reels.set(p, job); job.catch(() => reels.delete(p)); }
+        const job = reels.get(p), on = q => { if (box.now === mine) { say.textContent = '載入中 ' + Math.round(q * 100) + '%'; bar.style.width = q * 100 + '%'; } };
+        if (job) { job.on = on; if (job.p) on(job.p); }
+        const u = vault ? await job : p + '.mp4';
+        if (box.now !== mine) return;
+        v.src = u; v.controls = true; wait.hidden = true;
+        v.play().catch(() => { /* 瀏覽器不給自動播，按播放鍵就好 */ });
+      } catch (e) { console.error(e); if (box.now === mine) say.textContent = '載入失敗，請再按一次上面的影片名稱。'; }
+    };
+    const tabs = L.map(([name, , len], i) => h('button', { class: 'btn', type: 'button', onclick: () => show(i) }, name, h('small', {}, len)));
+    box.append(h('header', {}, tabs, h('button', { class: 'btn r', type: 'button', onclick: () => box.close() }, '關閉')), h('div', { class: 'reel' }, v, wait));
+    box.addEventListener('click', e => { if (e.target === box) box.close(); });
+    box.addEventListener('close', () => { box.now = null; v.pause(); box.remove(); if (old && old.isConnected) old.focus(); });
+    document.body.append(box);
+    box.showModal();
+    show(0);
   }
 
   // ---------- 玩遊戲：全部的遊戲在另一個私人庫，加密後一起放在有密碼的網頁裡 ----------
