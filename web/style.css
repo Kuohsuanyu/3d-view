@@ -195,33 +195,37 @@ button,input,select{font:inherit;color:inherit}
 @media(max-width:480px){.brand span{display:none}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 @media(pointer:coarse){.swap{display:none}.tools select,.head select,.place select,.filter input{font-size:16px}}      /* 小於 16px 時 iPhone 會自己放大整頁 */
-/* 密碼頁：後面是慢慢換的半透明畫面 */
-body.gate{background:#0a0f16;min-height:100vh;min-height:100dvh}
-.scenes{position:fixed;inset:0;overflow:hidden;z-index:0;pointer-events:none}
-.scenes::after{content:"";position:absolute;inset:0;background:radial-gradient(90% 80% at 50% 50%,rgba(10,15,22,.5),rgba(10,15,22,.12) 60%,rgba(10,15,22,.55))}
-.scenes img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity 2.2s ease;animation:drift 9s linear both;will-change:transform,opacity}
-.scenes img.on{opacity:.62}
-.scenes .way1{animation-name:drift1}.scenes .way2{animation-name:drift2}.scenes .way3{animation-name:drift3}
-@keyframes drift{from{transform:scale(1.04)}to{transform:scale(1.16)}}
-@keyframes drift1{from{transform:scale(1.14) translateX(2.5%)}to{transform:scale(1.14) translateX(-2.5%)}}
-@keyframes drift2{from{transform:scale(1.16)}to{transform:scale(1.04)}}
-@keyframes drift3{from{transform:scale(1.14) translateX(-2.5%)}to{transform:scale(1.14) translateX(2.5%)}}
-@media(prefers-reduced-motion:reduce){.scenes img{animation:none;transition:none}}
-body.gate .top{position:relative;z-index:1;background:none;border-color:transparent}
-body.gate .brand{color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.6)}
-body.gate main{position:relative;z-index:1}
-body.gate .lock{margin:max(24px,14vh) auto 24px;width:calc(100% - 32px);padding:28px 26px 18px;border:1px solid rgba(255,255,255,.5);border-radius:18px;background:rgba(255,255,255,.86);box-shadow:0 24px 70px rgba(0,0,0,.45);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
-@media(max-height:480px){body.gate .lock{margin-top:8px;padding:16px 20px 8px}}
-/* 直的螢幕：密碼框上下各一張完整的圖 */
-.shot{display:none}
-@media(max-aspect-ratio:6/5){
-  .scenes{display:none}
-  body.gate{background:radial-gradient(120% 60% at 50% 30%,#1c2a38,#0a0f16 70%)}
-  body.gate main{padding-top:4px}
-  .shot{display:block;position:relative;width:min(100% - 32px,60vh);aspect-ratio:16/9;margin:0 auto;overflow:hidden;border-radius:16px;background:#121b26;box-shadow:0 14px 40px rgba(0,0,0,.4)}
-  .shot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity 1.6s ease;animation:slow 8s ease-out both}
-  .shot img.on{opacity:.94}
-  body.gate .lock{margin:12px auto;padding:18px 20px 8px;gap:8px}
+/* 密碼頁：固定不動。左邊（手機是上面）是單位和圖示，右邊（下面）是密碼 */
+body.gate{min-height:100vh;min-height:100dvh;background:#fff}
+body.gate .top{display:none}
+.gate-cover{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);min-height:100vh;min-height:100dvh}
+.gate-face{position:relative;overflow:hidden;display:flex;flex-direction:column;justify-content:space-between;gap:32px;padding:clamp(28px,5vw,64px);background:linear-gradient(160deg,#f2fafe,#dff2fb)}
+.gate-face>*{position:relative;z-index:1}
+.gate-who{display:flex;align-items:center;gap:16px;line-height:1.35}
+.gate-who .gate-mark{flex:none;width:58px;height:57px}
+.gate-mark .w{fill:#fff}.gate-mark .b{fill:#00aaea}
+.gate-who span{display:block;font-size:15px;color:#4a5a66;letter-spacing:.06em}
+.gate-who b{display:block;font-size:clamp(19px,2vw,25px);color:#12303f;letter-spacing:.03em}
+.gate-face h1{font-size:clamp(40px,6vw,76px);line-height:1.1;letter-spacing:.02em;color:#0b2a3a;font-weight:700}
+.gate-kinds{display:flex;flex-wrap:wrap;gap:14px 30px;margin:0;padding:0;list-style:none;font-size:14px;color:#33505f}
+.gate-kinds li{display:grid;justify-items:center;gap:6px;min-width:44px}
+.gate-ico{width:38px;height:38px;fill:none;stroke:#0083b8;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.gate-face .gate-arcs{position:absolute;z-index:0;right:0;bottom:0;width:min(92%,78vh);fill:none;stroke:#00aaea;stroke-width:46;opacity:.1}
+body.gate .lock{align-self:center;justify-self:center;width:min(360px,100% - 48px);max-width:none;margin:0;gap:12px}
+body.gate .lock>label[for]{font-size:22px;font-weight:700;color:#0b2a3a;margin-bottom:4px}
+body.gate .lock input[type=password],body.gate .lock input[type=text]{padding:13px 14px;border:1px solid #9db0bb;border-radius:8px}
+body.gate .lock input:focus-visible{outline:2px solid #0083b8;outline-offset:1px}
+body.gate .lock .tick input{accent-color:#0083b8}
+body.gate .lock .btn.main{min-height:50px;background:#00739f;border-color:#00739f;border-radius:8px;font-size:17px}
+body.gate .lock .btn.main:hover{background:#005f85}
+@media(max-aspect-ratio:1/1),(max-width:760px){
+  .gate-cover{grid-template-columns:none;grid-template-rows:auto 1fr}
+  .gate-face{gap:26px;padding:28px 24px 26px}
+  .gate-who .gate-mark{width:48px;height:47px}
+  .gate-who{gap:13px}.gate-who span{font-size:14px}
+  .gate-kinds{justify-content:space-between;gap:8px;flex-wrap:nowrap;font-size:13px}
+  .gate-ico{width:32px;height:32px}
+  .gate-face .gate-arcs{width:62%}
+  body.gate .lock{align-self:start;margin-top:34px}
 }
-@keyframes slow{from{transform:scale(1.05)}to{transform:scale(1)}}
-@media(prefers-reduced-motion:reduce){.shot img{animation:none;transition:none}}
+@media(max-height:480px) and (min-aspect-ratio:1/1){.gate-face{gap:14px;padding:18px 28px}.gate-face h1{font-size:34px}.gate-kinds{gap:10px 20px}.gate-ico{width:28px;height:28px}body.gate .lock{gap:7px}body.gate .lock>label[for]{font-size:18px;margin:0}}

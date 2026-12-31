@@ -7,7 +7,7 @@
   const hex = u => [...u].map(b => b.toString(16).padStart(2, '0')).join('');
   const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const el = (tag, attrs, ...kids) => { const e = document.createElement(tag); Object.entries(attrs || {}).forEach(([k, v]) => e.setAttribute(k, v)); e.append(...kids); return e; };
-  const Q = '?v=862b4eed';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
+  const Q = '?v=3a89472b';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
   class WrongKey extends Error {}
 
   /** 下載一個檔。20 秒沒有任何資料就重來，最多三次；邊收邊放進同一塊記憶體 */
@@ -93,46 +93,31 @@
 
   const stop = (title, text) => app.replaceChildren(el('div', { class: 'stop' }, el('h1', {}, title), el('p', {}, text)));
 
-  /** 密碼頁慢慢換的畫面。這幾張沒有加密，只放模糊的小圖；密碼框先出來，圖再慢慢載。
-      寬的螢幕鋪滿背景；直的螢幕（手機）改成密碼框上下各一張完整的圖，不裁切。要顯示哪一種由 style.css 決定 */
-  function scenes() {
-    const still = matchMedia('(prefers-reduced-motion: reduce)').matches, N = 9, timers = new Set();
-    const back = el('div', { class: 'scenes', 'aria-hidden': 'true' }), shots = [0, 1].map(() => el('div', { class: 'shot', 'aria-hidden': 'true' }));
-    let n = Math.floor(Math.random() * N), gone = false;
-    const later = (f, ms) => { const t = setTimeout(() => { timers.delete(t); if (!gone) f(); }, ms); timers.add(t); };
-    const play = (box, every) => {
-      const again = () => { if (!still) later(() => play(box, every), every); };
-      if (!box.getClientRects().length) return later(() => play(box, every), 800);          // 這種螢幕用不到就不下載
-      const im = new Image(), k = n;
-      n = (n + 1) % N;
-      im.onload = () => {
-        if (gone) return;
-        im.className = 'way' + k % 4;
-        const old = [...box.children];
-        box.append(im);
-        requestAnimationFrame(() => requestAnimationFrame(() => im.classList.add('on')));
-        later(() => old.forEach(o => o.remove()), 2400);
-        again();
-      };
-      im.onerror = again;
-      im.alt = '';
-      im.src = 'web/bg/' + (k + 1) + '.jpg';
-    };
-    document.body.prepend(back);
+  /** 密碼頁：固定不動的版面。院徽照官方檔案的形狀和顏色，不改；線條圖示是自己畫的 */
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = (cls, box, ...paths) => { const e = document.createElementNS(NS, 'svg'); e.setAttribute('viewBox', box); e.setAttribute('class', cls); e.setAttribute('aria-hidden', 'true'); paths.forEach(([d, c]) => { const p = document.createElementNS(NS, 'path'); p.setAttribute('d', d); if (c) p.setAttribute('class', c); e.append(p); }); return e; };
+  const MARK = [['M.59 0h60v60h-60z', 'w'], ['M.59,0V60h60V0ZM60.21,59.62H45.59V45H60.21Zm0-29.62A30,30,0,0,0,30.6,59.62h-15A45,45,0,0,1,60.21,15Z', 'b']];
+  const ICONS = [
+    ['溫室', 'M5 41V22a19 15 0 0 1 38 0v19M5 41h38M24 7v34M5 25h38M14.500 10v31M33.500 10v31'],
+    ['畜舍', 'M4 21 24 8l20 13M8 18.500V41h32V18.500M18 41V29h12v12M14 23h4M30 23h4M24 14v3'],
+    ['農機', 'M9 30V15h13l5 12h12v8M27 27H9M14 15v12M36 27v-9M15 41a6 6 0 1 0 0-12 6 6 0 0 0 0 12M36 41a4.500 4.500 0 1 0 0-9 4.500 4.500 0 0 0 0 9M21 36h10.500'],
+    ['機器人', 'M8 41h16M16 41v-7M16 34a4 4 0 1 0 0-8 4 4 0 0 0 0 8M18 26.500 26 13M28.500 13a3.500 3.500 0 1 0-7 0 3.500 3.500 0 0 0 7 0M28.300 14.500 37 21M37 21l5-1M37 21l1 6'],
+    ['環境', 'M24 6C17 15 12 21 12 28a12 12 0 0 0 24 0C36 21 31 15 24 6M24 38V24M24 30l5-5M24 34l-5-5']
+  ];
+  function cover() {
     document.body.classList.add('gate');
-    return {
-      shots,
-      play: () => { play(back, 5200); play(shots[0], 5600); later(() => play(shots[1], 5600), still ? 0 : 1200); },
-      clear: () => { gone = true; timers.forEach(clearTimeout); document.body.classList.remove('gate'); back.remove(); shots.forEach(o => o.remove()); }
-    };
+    const who = el('div', { class: 'gate-who' }, svg('gate-mark', '0 0 61 60', ...MARK), el('div', {}, el('span', {}, '工業技術研究院'), el('b', {}, '生物機電與環境科技中心')));
+    const row = el('ul', { class: 'gate-kinds' }, ...ICONS.map(([n, d]) => el('li', {}, svg('gate-ico', '0 0 48 48', [d]), n)));
+    const arcs = svg('gate-arcs', '0 0 600 600', ['M600 60A540 540 0 0 0 60 600'], ['M600 180A420 420 0 0 0 180 600'], ['M600 300A300 300 0 0 0 300 600'], ['M600 420A180 180 0 0 0 420 600']);
+    return { who, row, arcs, clear: () => document.body.classList.remove('gate') };
   }
 
   function form(info, store) {
-    const show3d = scenes();
+    const page = cover();
     const input = el('input', { type: 'password', id: 'pw', autocomplete: 'current-password', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go', required: '' });
     const show = el('input', { type: 'checkbox' }), go = el('button', { class: 'btn main', type: 'submit' }, '開啟'), say = el('p', { class: 'say', role: 'status' });
     show.onchange = () => { input.type = show.checked ? 'text' : 'password'; };
-    const f = el('form', { class: 'stop lock' }, el('h1', {}, '請輸入密碼'), el('label', { for: 'pw' }, '密碼'), input, el('label', { class: 'tick' }, show, '顯示密碼'), go, say);
+    const f = el('form', { class: 'lock' }, el('label', { for: 'pw' }, '請輸入密碼'), input, el('label', { class: 'tick' }, show, '顯示密碼'), go, say);
     f.onsubmit = async ev => {
       ev.preventDefault();
       go.disabled = true;
@@ -141,7 +126,7 @@
       try {
         const master = await passwordToMaster(input.value.trim(), info);
         await start(await open(master));
-        show3d.clear();
+        page.clear();
         try { sessionStorage.setItem(store, hex(master)); } catch (e) { /* 無痕模式可能不能存，下次重新輸入即可 */ }
       } catch (e) {
         go.disabled = false;
@@ -150,8 +135,7 @@
         input.select();
       }
     };
-    app.replaceChildren(show3d.shots[0], f, show3d.shots[1]);
-    show3d.play();
+    app.replaceChildren(el('section', { class: 'gate-cover' }, el('div', { class: 'gate-face' }, page.who, el('h1', {}, document.title), page.row, page.arcs), f));
     input.focus();
   }
 
