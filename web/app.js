@@ -111,7 +111,7 @@
   }
 
   // ---------- 介紹影片：按了才下載，看過的留在記憶體，同一次瀏覽不用再抓 ----------
-  const FILMS = [['3D 展示', 'media/intro', '65 秒', '3D展示導覽.mp4'], ['遊戲預告', 'farm/assets/trailer', '47 秒', '遊戲預告.mp4']], reels = new Map();
+  const FILMS = [['3D 展示', 'media/intro', '69 秒', '3D展示導覽.mp4'], ['遊戲預告', 'farm/assets/trailer', '47 秒', '遊戲預告.mp4']], reels = new Map();
   /** 存到手機或電腦。iPhone 直接下載只會進「檔案」，用分享選單才能「儲存影片」到相簿 */
   async function keepFilm(url, name) {
     if (/iP(hone|ad|od)/.test(navigator.userAgent) || navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) {

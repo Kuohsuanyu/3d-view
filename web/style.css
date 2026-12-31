@@ -195,3 +195,20 @@ button,input,select{font:inherit;color:inherit}
 @media(max-width:480px){.brand span{display:none}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 @media(pointer:coarse){.swap{display:none}.tools select,.head select,.place select,.filter input{font-size:16px}}      /* 小於 16px 時 iPhone 會自己放大整頁 */
+/* 密碼頁：後面是慢慢換的半透明畫面 */
+body.gate{background:#0a0f16;min-height:100vh;min-height:100dvh}
+.scenes{position:fixed;inset:0;overflow:hidden;z-index:0;pointer-events:none}
+.scenes::after{content:"";position:absolute;inset:0;background:radial-gradient(90% 80% at 50% 50%,rgba(10,15,22,.5),rgba(10,15,22,.12) 60%,rgba(10,15,22,.55))}
+.scenes img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity 2.2s ease;animation:drift 9s linear both;will-change:transform,opacity}
+.scenes img.on{opacity:.62}
+.scenes .way1{animation-name:drift1}.scenes .way2{animation-name:drift2}.scenes .way3{animation-name:drift3}
+@keyframes drift{from{transform:scale(1.04)}to{transform:scale(1.16)}}
+@keyframes drift1{from{transform:scale(1.14) translateX(2.5%)}to{transform:scale(1.14) translateX(-2.5%)}}
+@keyframes drift2{from{transform:scale(1.16)}to{transform:scale(1.04)}}
+@keyframes drift3{from{transform:scale(1.14) translateX(-2.5%)}to{transform:scale(1.14) translateX(2.5%)}}
+@media(prefers-reduced-motion:reduce){.scenes img{animation:none;transition:none}}
+body.gate .top{position:relative;z-index:1;background:none;border-color:transparent}
+body.gate .brand{color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.6)}
+body.gate main{position:relative;z-index:1}
+body.gate .lock{margin:max(24px,14vh) auto 24px;width:calc(100% - 32px);padding:28px 26px 18px;border:1px solid rgba(255,255,255,.5);border-radius:18px;background:rgba(255,255,255,.86);box-shadow:0 24px 70px rgba(0,0,0,.45);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+@media(max-height:480px){body.gate .lock{margin-top:8px;padding:16px 20px 8px}}
