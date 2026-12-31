@@ -7,7 +7,7 @@
   const hex = u => [...u].map(b => b.toString(16).padStart(2, '0')).join('');
   const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const el = (tag, attrs, ...kids) => { const e = document.createElement(tag); Object.entries(attrs || {}).forEach(([k, v]) => e.setAttribute(k, v)); e.append(...kids); return e; };
-  const Q = '?v=a84ff392';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
+  const Q = '?v=862b4eed';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
   class WrongKey extends Error {}
 
   /** 下載一個檔。20 秒沒有任何資料就重來，最多三次；邊收邊放進同一塊記憶體 */
@@ -93,34 +93,42 @@
 
   const stop = (title, text) => app.replaceChildren(el('div', { class: 'stop' }, el('h1', {}, title), el('p', {}, text)));
 
-  /** 密碼頁後面慢慢換的畫面。這幾張沒有加密，只放模糊的小圖；密碼框先出來，圖再慢慢載 */
+  /** 密碼頁慢慢換的畫面。這幾張沒有加密，只放模糊的小圖；密碼框先出來，圖再慢慢載。
+      寬的螢幕鋪滿背景；直的螢幕（手機）改成密碼框上下各一張完整的圖，不裁切。要顯示哪一種由 style.css 決定 */
   function scenes() {
-    const box = el('div', { class: 'scenes', 'aria-hidden': 'true' }), still = matchMedia('(prefers-reduced-motion: reduce)').matches, N = 9;
-    let n = Math.floor(Math.random() * N), timer = 0, gone = false;
-    const next = () => {
-      const im = new Image();
+    const still = matchMedia('(prefers-reduced-motion: reduce)').matches, N = 9, timers = new Set();
+    const back = el('div', { class: 'scenes', 'aria-hidden': 'true' }), shots = [0, 1].map(() => el('div', { class: 'shot', 'aria-hidden': 'true' }));
+    let n = Math.floor(Math.random() * N), gone = false;
+    const later = (f, ms) => { const t = setTimeout(() => { timers.delete(t); if (!gone) f(); }, ms); timers.add(t); };
+    const play = (box, every) => {
+      const again = () => { if (!still) later(() => play(box, every), every); };
+      if (!box.getClientRects().length) return later(() => play(box, every), 800);          // 這種螢幕用不到就不下載
+      const im = new Image(), k = n;
+      n = (n + 1) % N;
       im.onload = () => {
         if (gone) return;
-        im.className = 'way' + n % 4;
+        im.className = 'way' + k % 4;
+        const old = [...box.children];
         box.append(im);
         requestAnimationFrame(() => requestAnimationFrame(() => im.classList.add('on')));
-        const old = box.children.length > 1 ? [...box.children].slice(0, -1) : [];
-        setTimeout(() => old.forEach(o => o.remove()), 2400);
-        n = (n + 1) % N;
-        if (!still) timer = setTimeout(next, 5200);
+        later(() => old.forEach(o => o.remove()), 2400);
+        again();
       };
-      im.onerror = () => { n = (n + 1) % N; if (!gone && !still) timer = setTimeout(next, 5200); };
+      im.onerror = again;
       im.alt = '';
-      im.src = 'web/bg/' + (n + 1) + '.jpg';
+      im.src = 'web/bg/' + (k + 1) + '.jpg';
     };
-    document.body.prepend(box);
+    document.body.prepend(back);
     document.body.classList.add('gate');
-    next();
-    return () => { gone = true; clearTimeout(timer); document.body.classList.remove('gate'); box.remove(); };
+    return {
+      shots,
+      play: () => { play(back, 5200); play(shots[0], 5600); later(() => play(shots[1], 5600), still ? 0 : 1200); },
+      clear: () => { gone = true; timers.forEach(clearTimeout); document.body.classList.remove('gate'); back.remove(); shots.forEach(o => o.remove()); }
+    };
   }
 
   function form(info, store) {
-    const clear = scenes();
+    const show3d = scenes();
     const input = el('input', { type: 'password', id: 'pw', autocomplete: 'current-password', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go', required: '' });
     const show = el('input', { type: 'checkbox' }), go = el('button', { class: 'btn main', type: 'submit' }, '開啟'), say = el('p', { class: 'say', role: 'status' });
     show.onchange = () => { input.type = show.checked ? 'text' : 'password'; };
@@ -133,7 +141,7 @@
       try {
         const master = await passwordToMaster(input.value.trim(), info);
         await start(await open(master));
-        clear();
+        show3d.clear();
         try { sessionStorage.setItem(store, hex(master)); } catch (e) { /* 無痕模式可能不能存，下次重新輸入即可 */ }
       } catch (e) {
         go.disabled = false;
@@ -142,7 +150,8 @@
         input.select();
       }
     };
-    app.replaceChildren(f);
+    app.replaceChildren(show3d.shots[0], f, show3d.shots[1]);
+    show3d.play();
     input.focus();
   }
 
