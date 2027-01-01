@@ -7,7 +7,7 @@
   const hex = u => [...u].map(b => b.toString(16).padStart(2, '0')).join('');
   const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const el = (tag, attrs, ...kids) => { const e = document.createElement(tag); Object.entries(attrs || {}).forEach(([k, v]) => e.setAttribute(k, v)); e.append(...kids); return e; };
-  const Q = '?v=dcafcd4d';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
+  const Q = '?v=7f84b42b';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
   const HOME = new URL(document.documentElement.dataset.home || '.', location.href);      // 程式和金鑰放在哪個網站。其他網站只有入口頁和加密檔
   class WrongKey extends Error {}
 

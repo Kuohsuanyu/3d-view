@@ -6,7 +6,7 @@
   const SWATCH = ['#c8102e', '#f2b807', '#e8641b', '#1f6f3a', '#1557a8', '#e9e6da', '#8a9199', '#24282c'];
   const vault = window.IvwVault || null;      // 有密碼的展示網頁才有，負責解密
   // 更新前就開著（或瀏覽器留著）的舊密碼頁，會拿舊的解密程式配這份新程式，以前會停在「檢查密碼中…」。版本對不上就換成新版，密碼已經記住，不用再輸入
-  const BUILD = '?v=dcafcd4d';                           // 產生展示網頁時換成版本
+  const BUILD = '?v=7f84b42b';                           // 產生展示網頁時換成版本
   if (vault && (!vault.sites || BUILD && !(document.querySelector('script[src*="app.js"]') || { src: '' }).src.endsWith(BUILD))) {
     let first = false;
     try { first = !sessionStorage.getItem('ivw-swap' + BUILD); sessionStorage.setItem('ivw-swap' + BUILD, '1'); } catch (e) { /* 不能存就不自動重來，免得一直重新整理 */ }
@@ -123,7 +123,6 @@
     app.replaceChildren(h('div', { class: 'home' }, h('div', { class: 'filter' }, tabs, h('input', { type: 'search', placeholder: '搜尋名稱', 'aria-label': '搜尋名稱', oninput: e => { word = e.target.value.trim().toLowerCase(); draw(); } })), list));
     draw();
     const bar = app.querySelector('.filter');
-    if (!SITES.length) bar.insertBefore(h('a', { class: 'btn', href: '#/fleet' }, '車隊架構'), bar.lastChild);
     bar.insertBefore(h('button', { class: 'btn intro', type: 'button', onclick: films }, '看介紹'), bar.lastChild);
     farmInfo().then(F => { if (F && bar.isConnected) bar.insertBefore(h('a', { class: 'btn main', href: '#/play' }, '玩遊戲'), bar.lastChild); });
   }
@@ -132,17 +131,7 @@
   function links() {
     const top = document.querySelector('.top');
     if (!top || !SITES.length || top.querySelector('nav')) return;
-    const main = SITES.find(s => s.kind === 'home');
-    top.append(h('nav', { class: 'sites', 'aria-label': '網站' }, SITES.filter(s => s.name).map(s => h('a', { href: siteUrl(s) + (s.repo === here ? '#/' : ''), 'data-at': s.repo }, s.name)), main ? h('a', { href: (main.repo === here ? '' : siteUrl(main)) + '#/fleet', 'data-at': 'fleet' }, '車隊') : null));
-  }
-  /** 標出現在在哪一頁 */
-  function mark(p) { const at = /^fleet/.test(p) ? 'fleet' : here; document.querySelectorAll('.sites a').forEach(a => { if (a.dataset.at === at) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }); }
-
-  // ---------- 車隊架構：要看才載入 ----------
-  async function fleet(my, id) {
-    if (!window.IvwFleet) { const u = new URL('fleet.js' + BUILD, document.querySelector('script[src*="app.js"]').src).href; await new Promise((ok, no) => { const s = h('script', { src: u }); s.onload = ok; s.onerror = () => no(new Error('網頁沒有載入完整，請重新整理')); document.body.append(s); }); }
-    const text = async u => { if (vault) return new TextDecoder().decode(await vault.data(u)); const r = await fetch(u, { cache: 'no-cache' }); if (!r.ok) throw new Error('讀不到 ' + u); return r.text(); };
-    if (my === route) await window.IvwFleet.open(app, { h, json, text, picture, gone: () => my !== route }, id);
+    top.append(h('nav', { class: 'sites', 'aria-label': '網站' }, SITES.filter(s => s.name).map(s => h('a', { href: siteUrl(s), 'aria-current': s.repo === here ? 'page' : null }, s.name))));
   }
 
   // ---------- 介紹影片：按了才下載，看過的留在記憶體，同一次瀏覽不用再抓 ----------
@@ -857,14 +846,12 @@
     newer();
     try {
       links();
-      mark(p);
       if (!p && site && site.kind === 'play') return location.replace('#/play');
       if (!catalog) catalog = await json('catalog.json');
       if (my !== route) return;
       if (!p) { ahead.only(...catalog.assets.map(a => a.path), 'play'); home(); return preload(my); }
       ahead.only(p.split('/')[0] === 'play' ? 'play' : p, ...catalog.assets.filter(a => a.type === 'vehicle').map(a => a.path));      // 車子的檔小，留著給場域放車用
       if (p === 'farm' || /^play(\/\w+)?$/.test(p)) { app.replaceChildren(h('p', { class: 'wait' }, '載入遊戲中…')); return await playFarm(my, p.split('/')[1]); }
-      if (/^fleet(\/[\w-]+)?$/.test(p)) { app.replaceChildren(h('p', { class: 'wait' }, '載入中…')); return await fleet(my, p.split('/')[1]); }
       const e = catalog.assets.find(a => a.path === p);
       if (!e) return stopPage('找不到這個項目', '可能已經改名或移除。', h('a', { href: '#/' }, '回到全部'));
       app.replaceChildren(h('p', { class: 'wait' }, '載入中…'));
