@@ -5,6 +5,20 @@
   const TYPES = { field: ['場域', 'Fields', 'fields'], vehicle: ['車輛', 'Vehicles', 'vehicles'] };
   const SWATCH = ['#c8102e', '#f2b807', '#e8641b', '#1f6f3a', '#1557a8', '#e9e6da', '#8a9199', '#24282c'];
   const vault = window.IvwVault || null;      // 有密碼的展示網頁才有，負責解密
+  // 更新前就開著（或瀏覽器留著）的舊密碼頁，會拿舊的解密程式配這份新程式，以前會停在「檢查密碼中…」。版本對不上就換成新版，密碼已經記住，不用再輸入
+  const BUILD = '?v=7f84b42b';                           // 產生展示網頁時換成版本
+  if (vault && (!vault.sites || BUILD && !(document.querySelector('script[src*="app.js"]') || { src: '' }).src.endsWith(BUILD))) {
+    let first = false;
+    try { first = !sessionStorage.getItem('ivw-swap' + BUILD); sessionStorage.setItem('ivw-swap' + BUILD, '1'); } catch (e) { /* 不能存就不自動重來，免得一直重新整理 */ }
+    if (first || !vault.sites) {
+      const p = document.createElement('p');
+      p.className = 'wait'; p.textContent = first ? '網頁有更新，換成新版中…' : '網頁有更新，請重新整理。';
+      app.replaceChildren(p);
+      if (first) setTimeout(() => location.reload(), 400);
+      window.IvwReady = true;
+      return;
+    }
+  }
   // 展示網頁分成好幾個網站（場域、車輛、遊戲…），程式是同一份，差在 <html data-site> 寫的是哪一個
   const SITES = vault ? vault.sites : [], here = document.documentElement.dataset.site || '', site = SITES.find(s => s.repo === here) || null, ONLY = site && TYPES[site.kind] ? site.kind : '';
   const siteUrl = s => new URL('../' + s.repo + '/', location.href).href;
@@ -847,4 +861,5 @@
 
   if (location.protocol === 'file:') stopPage('請改用啟動檔開啟', '瀏覽器不允許直接點開的網頁讀取 3D 模型。', 'Windows：回到資料夾，點兩下 start_windows.bat。', 'Mac 或 Linux：執行 start_mac_linux.sh。');
   else { addEventListener('hashchange', go); go(); }
+  window.IvwReady = true;                     // 密碼頁靠這個知道程式有跑起來，沒有就說明原因，不會一直等
 })();

@@ -7,7 +7,7 @@
   const hex = u => [...u].map(b => b.toString(16).padStart(2, '0')).join('');
   const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const el = (tag, attrs, ...kids) => { const e = document.createElement(tag); Object.entries(attrs || {}).forEach(([k, v]) => e.setAttribute(k, v)); e.append(...kids); return e; };
-  const Q = '?v=ebecaf99';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
+  const Q = '?v=7f84b42b';                                                  // 產生網頁時換成版本，手機才不會混用新舊程式
   const HOME = new URL(document.documentElement.dataset.home || '.', location.href);      // 程式和金鑰放在哪個網站。其他網站只有入口頁和加密檔
   class WrongKey extends Error {}
 
@@ -88,12 +88,15 @@
 
   const script = src => new Promise((ok, no) => { const s = el('script', { src: new URL(src, HOME).href }); s.onload = ok; s.onerror = () => no(new Error('網頁沒有載入完整，請重新整理')); document.body.append(s); });
 
-  async function start(vault) {
+  /** keep：密碼對了就先記住，後面不管哪一步出錯，重新整理都不用再輸入 */
+  async function start(vault, keep) {
     vault.place(await vault.json('where.json'));               // 密碼不對時，這裡就會失敗
+    if (keep) keep();
     window.IvwVault = vault;
     await script('web/viewer.js' + Q);
     await script('web/sim.js' + Q);
     await script('web/app.js' + Q);
+    if (!window.IvwReady) throw new Error('網頁沒有載入完整，請重新整理');      // 程式當掉時 onload 一樣會來，要自己檢查
   }
 
   const stop = (title, text) => app.replaceChildren(el('div', { class: 'stop' }, el('h1', {}, title), el('p', {}, text)));
@@ -130,9 +133,8 @@
       say.textContent = '檢查密碼中…';
       try {
         const master = await passwordToMaster(input.value.trim(), info);
-        await start(await open(master));
+        await start(await open(master), () => { try { sessionStorage.setItem(store, hex(master)); } catch (e) { /* 無痕模式可能不能存，下次重新輸入即可 */ } });
         page.clear();
-        try { sessionStorage.setItem(store, hex(master)); } catch (e) { /* 無痕模式可能不能存，下次重新輸入即可 */ }
       } catch (e) {
         go.disabled = false;
         say.className = 'say bad';
